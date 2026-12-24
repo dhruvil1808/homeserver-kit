@@ -1,0 +1,21 @@
+#!/usr/bin/python3 -I
+"""Turns touch and pen to match the screen. home-touch.path runs this whenever home-rotate has turned the screen.
+The display program cannot do it itself, so the readings are turned underneath it and the touchscreen reconnected."""
+import glob, os, pwd, subprocess
+SIDE = f"/run/user/{pwd.getpwnam('homescreen').pw_uid}/home-rotate"
+TURN = {"normal": "1 0 0 0 1 0", "90": "0 -1 1 1 0 0", "180": "-1 0 1 0 -1 1", "270": "0 1 0 -1 0 1"}
+def wanted():
+    try: return open(SIDE).read(16).strip()
+    except OSError: return None
+def udev(*a): return subprocess.run(["udevadm", *a], capture_output=True, text=True).stdout
+def apply(side):
+    with open("/run/home-touch.env.new", "w") as f: f.write(f'LIBINPUT_CALIBRATION_MATRIX="{TURN[side]}"\n')
+    os.replace("/run/home-touch.env.new", "/run/home-touch.env")
+    for e in glob.glob("/dev/input/event*"):
+        p = udev("info", "-q", "property", e)
+        if "ID_PATH=@@TOUCH_PATH@@\n" not in p or not ("ID_INPUT_TOUCHSCREEN=1" in p or "ID_INPUT_TABLET=1" in p): continue
+        d = "/sys" + udev("info", "-q", "path", e).strip()
+        for action in ("remove", "add"): udev("trigger", "--settle", "--action=" + action, d)
+    print("touch turned:", side)
+done = None
+while (side := wanted()) in TURN and side != done: apply(side); done = side

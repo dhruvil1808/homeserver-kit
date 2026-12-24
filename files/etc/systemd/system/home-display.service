@@ -1,0 +1,22 @@
+[Unit]
+Description=Home page on the laptop screen
+After=systemd-user-sessions.service docker.service
+Conflicts=getty@tty7.service
+StartLimitIntervalSec=0
+[Service]
+User=homescreen
+PAMName=login
+TTYPath=/dev/tty7
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+Environment=XDG_SESSION_TYPE=wayland
+ExecStartPre=+/usr/bin/chvt 7
+ExecStopPost=+/usr/bin/chvt 1
+ExecStart=/usr/local/bin/home-display
+Restart=always
+RestartSec=5
+TimeoutStopSec=10

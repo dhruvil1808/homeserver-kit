@@ -1,0 +1,83 @@
+#!/usr/bin/python3 -I
+"""Nightly incremental backup of the system drive (backup-system.timer, 02:30) to the hidden folder /srv/data/.system-backup.
+Only changed parts are stored, compressed. Keeps 7 daily, 4 weekly, 6 monthly.
+Never passes 5 GB: Borg refuses to write beyond its quota, and the oldest backups are removed to make room.
+Phone alert (through Uptime Kuma) from 4.5 GB, on failure, or if no backup has arrived for 26 hours.
+Movies and photos are NOT included. Run by hand: sudo backup-system    Restoring: HOW-TO-RESTORE.txt in that folder"""
+import fcntl, json, os, shutil, sqlite3, subprocess, sys, time, urllib.parse, urllib.request
+DATA = "/srv/data"; ROOT = DATA + "/.system-backup"; REPO = ROOT + "/repo"; WORK = "/var/lib/backup-system"
+OUT = "/opt/apps/goto/site/backup.json"; TOKEN = "/etc/backup-system.token"
+LIMIT, QUOTA, NEAR = 5.0e9, "4.8G", 4.5e9   # the quota leaves room for Borg's own index files and tidying up
+SOURCES = ["/", "/boot/efi"]; APPS = "/opt/apps"
+SKIP = ["/tmp", "/var/tmp", "/var/cache", "/var/lib/containerd", "/var/lib/docker", "/var/lib/apt/lists", "/var/backups/app-updates",
+        "/var/lib/homescreen/.cache", "/lost+found"]
+def env(): return {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "BORG_BASE_DIR": WORK + "/borg", "BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK": "yes", "BORG_RELOCATED_REPO_ACCESS_IS_OK": "yes"}
+def borg(*a, ok=(0,)):
+    r = subprocess.run(["borg", *a], capture_output=True, text=True, env=env())
+    if r.returncode not in ok: raise RuntimeError(r.stderr.strip()[-600:] or f"borg {a[0]} failed")
+    return r.stdout
+def size(): return sum(os.lstat(os.path.join(b, f)).st_blocks * 512 for b, _, fs in os.walk(ROOT) for f in fs)
+def archives(): return borg("list", "--short", REPO).split()
+def clean_databases():
+    """Live databases can be caught mid-write, so SQLite makes a clean copy, which is stored in place of the live file."""
+    top = ROOT + "/databases";  # on the media drive, so the walk over the system drive never meets it
+    shutil.rmtree(top, ignore_errors=True); found = []
+    for base, _, files in os.walk(APPS):
+        for f in files:
+            src = os.path.join(base, f)
+            try:
+                with open(src, "rb") as h:
+                    if h.read(15) != b"SQLite format 3": continue
+            except FileNotFoundError: continue
+            dst = top + src; os.makedirs(os.path.dirname(dst), exist_ok=True); st = os.stat(src)
+            a = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=30); b = sqlite3.connect(dst); a.backup(b); a.close()
+            b.execute("pragma journal_mode=delete"); good = b.execute("pragma integrity_check").fetchone()[0]; b.close()
+            if good != "ok": raise RuntimeError(f"database copy damaged: {src}")
+            os.chown(dst, st.st_uid, st.st_gid); os.chmod(dst, st.st_mode & 0o777); found.append(src)
+    return top, found
+def backup():
+    if not os.path.ismount(DATA): raise RuntimeError("media drive is not available")
+    os.makedirs(ROOT, mode=0o700, exist_ok=True); os.makedirs(WORK, mode=0o700, exist_ok=True)
+    if not os.path.exists(REPO):
+        borg("init", "-e", "none", "--storage-quota", QUOTA, REPO); borg("config", REPO, "max_segment_size", "52428800")
+    top, dbs = clean_databases(); skip = SKIP + [WORK] + [d + x for d in dbs for x in ("", "-wal", "-shm")]
+    cmd = ["create", "--one-file-system", "--compression", "zstd,6", "--checkpoint-interval", "86400", "--exclude-caches"]
+    for s in skip: cmd += ["--exclude", ("pf:" if s in dbs or s.endswith(("-wal", "-shm")) else "pp:") + s]
+    name = REPO + "::" + time.strftime("%Y-%m-%d_%H%M%S")
+    cmd += [name] + SOURCES + [f"{top}/.{d}" for d in dbs]; dropped = 0
+    while True:
+        try: borg(*cmd, ok=(0, 1, *range(100, 128))); break  # 1 and 100+ = warnings, such as a file changing while read
+        except RuntimeError as e:
+            have = archives()
+            if "quota" not in str(e).lower(): raise
+            if len(have) < 2: raise RuntimeError("the system no longer fits in the 5 GB limit; the last backup was kept") from None
+            borg("delete", f"{REPO}::{have[0]}"); borg("compact", REPO); dropped += 1
+    inside = {l.split(" ", 1)[1]: int(l.split(" ", 1)[0]) for l in borg("list", "--format", "{size} {path}{NL}", name, *[d[1:] for d in dbs], ok=(0, 1)).splitlines()} if dbs else {}
+    missing = [d for d in dbs if inside.get(d[1:], 0) != os.path.getsize(top + d)]
+    if missing: borg("delete", name); raise RuntimeError("databases missing from the backup: " + ", ".join(missing))
+    borg("prune", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6", REPO); borg("compact", "--threshold", "5", REPO)
+    if time.localtime().tm_wday == 6: borg("check", "--repository-only", REPO)
+    shutil.rmtree(top, ignore_errors=True)
+    return dropped
+def tell(up, msg):
+    try:
+        q = urllib.parse.urlencode({"status": "up" if up else "down", "msg": msg})
+        urllib.request.urlopen(f"http://127.0.0.1:3001/api/push/{open(TOKEN).read().strip()}?{q}", timeout=15).read()
+    except Exception as e: print("Could not reach Uptime Kuma:", type(e).__name__)
+def status(**k):
+    try: old = json.load(open(OUT))
+    except (OSError, ValueError): old = {"time": 0}
+    with open(OUT + ".new", "w") as f: json.dump({**old, **k}, f)
+    os.chmod(OUT + ".new", 0o644); os.replace(OUT + ".new", OUT)
+def main():
+    os.umask(0o077); lock = open("/run/backup-system.lock", "w")
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError: sys.exit("Already running")
+    t = time.time()
+    try: dropped = backup()
+    except Exception as e: shutil.rmtree(ROOT + "/databases", ignore_errors=True); status(ok=False); tell(False, f"Backup failed: {e}"[:250]); sys.exit(f"Backup failed: {e}")
+    s = size(); near = s >= NEAR; msg = f"Backups use {s/1e9:.1f} GB of the {LIMIT/1e9:.0f} GB limit"
+    if dropped: msg += f"; removed the {dropped} oldest to make room"
+    status(ok=True, time=int(time.time()), gb=round(s / 1e9, 1), limit=round(LIMIT / 1e9), near=near); tell(not near and not dropped, msg)
+    print(f"{msg}. {len(archives())} kept, took {time.time() - t:.0f} s")
+if __name__ == "__main__": main()

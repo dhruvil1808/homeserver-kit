@@ -1,0 +1,24 @@
+services:
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: jellyfin
+    restart: unless-stopped
+    user: "@@OWNER_UID@@:@@OWNER_GID@@"
+#@if GPU
+    group_add: ["@@RENDER_GID@@"]
+#@end
+    ports: ["0.0.0.0:8096:8096"]
+    environment: { TZ: @@TIMEZONE@@ }
+#@if GPU
+    devices: ["/dev/dri:/dev/dri"]
+#@end
+    volumes:
+      - ./config:/config
+      - ./cache:/cache
+#@if GPU
+      - /dev/dri/by-path:/dev/dri/by-path:ro
+#@end
+      - { type: bind, source: /srv/data, target: /media, read_only: true, bind: { propagation: rslave } }
+    mem_limit: 2g
+networks:   # a fixed name, because the firewall (/etc/homefw.nft) has rules for it
+  default: { driver_opts: { com.docker.network.bridge.name: br-jellyfin } }

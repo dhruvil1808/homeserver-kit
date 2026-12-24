@@ -1,0 +1,11 @@
+services:
+  speedtest-tracker:
+    image: lscr.io/linuxserver/speedtest-tracker:latest
+    container_name: speedtest-tracker
+    restart: unless-stopped
+    ports: ["0.0.0.0:8765:80"]
+    env_file: .env
+    volumes: ["./config:/config"]
+    mem_limit: 512m
+networks:   # a fixed name, because the firewall (/etc/homefw.nft) has rules for it
+  default: { driver_opts: { com.docker.network.bridge.name: br-speedtest } }

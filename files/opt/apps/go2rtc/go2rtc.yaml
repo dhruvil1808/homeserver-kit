@@ -1,0 +1,15 @@
+api:
+  local_auth: true
+  listen: ":1984"
+  username: "home"
+  password: "${GO2RTC_API_PASS}"
+webrtc:
+  listen: ":8555"
+  candidates:
+    - @@LAN_IP@@:8555
+    - @@TS_IP@@:8555
+streams:
+  camera: ["echo:sh /config/camera.sh"]
+
+rtsp:
+  listen: "127.0.0.1:8554"

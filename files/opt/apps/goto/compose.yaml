@@ -1,0 +1,10 @@
+services:
+  goto:
+    image: caddy:2-alpine
+    container_name: goto
+    restart: unless-stopped
+    ports: ["0.0.0.0:80:80", "0.0.0.0:443:443"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./site:/srv:ro", "/etc/goto-cert:/certs:ro", "/run/home-vpn:/run/home-vpn", "/run/home-cam:/run/home-cam", "/run/home-system:/run/home-system", "/run/home-extras:/run/home-extras", "/run/home-map:/run/home-map:ro", "/run/camera-secrets/goto:/run/camera-secrets:ro"]
+    mem_limit: 128m
+networks:   # a fixed name, because the firewall (/etc/homefw.nft) has rules for it
+  default: { driver_opts: { com.docker.network.bridge.name: br-goto } }

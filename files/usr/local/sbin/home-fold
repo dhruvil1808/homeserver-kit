@@ -1,0 +1,31 @@
+#!/usr/bin/python3 -I
+"""Laptop folded back: the built-in keyboard and touchpad are switched off, so leaning on them does nothing. Unfolded: back on.
+The buttons on the side keep working. If this stops for any reason (home-fold.service), both are switched on again."""
+import fcntl, glob, os, select, sys
+def off_when_folded(n): return n == "AT Translated Set 2 keyboard" or "touchpad" in n.lower()
+def name(d):
+    try: return open(d + "/name").read().strip()
+    except OSError: return ""
+def inputs(): return glob.glob("/sys/class/input/input*")
+def switch(off):
+    for d in inputs():
+        if off_when_folded(name(d)):
+            with open(d + "/inhibited", "w") as f: f.write("1" if off else "0")
+def folded(fds):
+    for f in fds:
+        b = bytearray(8); fcntl.ioctl(f, 0x80084500 | 0x1b, b)
+        if int.from_bytes(b, "little") >> 1 & 1: return True
+    return False
+def main():
+    if "--on" in sys.argv: return switch(False)
+    fds = [os.open("/dev/input/" + os.path.basename(e), os.O_RDONLY | os.O_NONBLOCK) for d in inputs()
+           if name(d) in ("Intel Virtual Switches", "Intel HID switches") for e in glob.glob(d + "/event*")]
+    if not fds: sys.exit("no fold switch found")
+    was = None
+    while True:
+        now = folded(fds)
+        if now != was: switch(now); print("folded: keyboard off" if now else "unfolded: keyboard on", flush=True); was = now
+        for f in select.select(fds, [], [], 30)[0]:
+            try: os.read(f, 4096)
+            except BlockingIOError: pass
+if __name__ == "__main__": main()

@@ -1,0 +1,6 @@
+[Unit]
+Description=Weekly app updates
+[Timer]
+OnCalendar=Sun 03:30
+[Install]
+WantedBy=timers.target

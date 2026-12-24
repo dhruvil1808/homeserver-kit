@@ -1,0 +1,76 @@
+// Paste this in Tailscale's admin console under Access controls, then add people's emails to the groups.
+{
+    "groups": {
+        "group:vpn-only":    [],
+        "group:server-only": [],
+        "group:local-only":  [],
+        "group:full":        [],
+    },
+
+    "tagOwners": {
+        "tag:vpn":  ["autogroup:admin"],
+        "tag:home": ["autogroup:admin"],
+    },
+
+    "grants": [
+        // Admin: only your account
+        {
+            "src": ["autogroup:owner"],
+            "dst": ["*"],
+            "ip":  ["*"],
+        },
+
+        // Website lookups, needed by everyone
+        {
+            "src": ["autogroup:member", "tag:vpn"],
+            "dst": ["@@TS_IP@@"],
+            "ip":  ["tcp:53", "udp:53"],
+        },
+
+        // VPN only: internet through Proton, not through the home connection
+        {
+            "src": ["group:vpn-only"],
+            "dst": ["autogroup:internet"],
+            "via": ["tag:vpn"],
+            "ip":  ["*"],
+        },
+
+        // Server only: internet through homeserver, not through Proton
+        {
+            "src": ["group:server-only"],
+            "dst": ["autogroup:internet"],
+            "via": ["tag:home"],
+            "ip":  ["*"],
+        },
+
+        // Full: internet through either exit node, homeserver or proton
+        {
+            "src": ["group:full"],
+            "dst": ["autogroup:internet"],
+            "ip":  ["*"],
+        },
+
+        // Hub, movies, photos and cameras. Local only gets just this: no exit node, so no internet through the home
+        {
+            "src": ["group:local-only", "group:server-only", "group:full"],
+            "dst": ["@@TS_IP@@"],
+            "ip":  ["tcp:80", "tcp:443", "tcp:8096", "tcp:8555", "udp:8555"],
+        },
+    ],
+
+    "ssh": [
+        {
+            "action": "check",
+            "src":    ["autogroup:member"],
+            "dst":    ["autogroup:self"],
+            "users":  ["autogroup:nonroot"],
+        },
+        // homeserver has a tag, so "self" no longer covers it
+        {
+            "action": "check",
+            "src":    ["autogroup:owner"],
+            "dst":    ["tag:home"],
+            "users":  ["autogroup:nonroot"],
+        },
+    ],
+}

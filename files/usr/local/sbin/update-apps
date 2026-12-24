@@ -1,0 +1,86 @@
+#!/usr/bin/python3 -I
+"""Weekly app updates (update-apps.timer, Sundays 03:30). One app at a time: copy its folder, update, check that it works.
+If it doesn't, the old version and its data go back, and that broken version is skipped from then on.
+Run by hand: sudo update-apps [app ...]      Log: journalctl -u update-apps
+Copies: /var/backups/app-updates (last 2 per app)      Result shown on the System page: site/updates.json"""
+import fcntl, glob, json, os, subprocess, sys, time, urllib.error, urllib.request
+BASE = "/opt/apps"; KEEP = "/var/backups/app-updates"; BAD = KEEP + "/skip.json"; OUT = "/opt/apps/goto/site/updates.json"
+def http(url, want=200):
+    try: code = urllib.request.urlopen(urllib.request.Request(url, headers={"Host": "goto"}), timeout=6).status
+    except urllib.error.HTTPError as e: code = e.code
+    except Exception: return False
+    return code == want
+def tailnet():
+    return '"BackendState": "Running"' in run("docker", "exec", "proton-tailscale", "tailscale", "status", "--json").stdout
+G = "http://127.0.0.1"
+APPS = {"uptime-kuma": lambda: http(G + "/up/kuma"), "speedtest": lambda: http(G + "/up/speed"), "jellyfin": lambda: http(G + "/up/movies"),
+        "go2rtc": lambda: http(G + ":1984/", 401), "goto": lambda: http(G + "/home") and http(G + "/up/kuma"), "proton": lambda: http(G + "/up/vpn") and tailnet()}
+def run(*a, t=1200, **k):
+    try: return subprocess.run(a, capture_output=True, text=True, timeout=t, **k)
+    except subprocess.TimeoutExpired: return subprocess.CompletedProcess(a, 1, "", "timed out")
+def must(*a, **k):
+    r = run(*a, **k)
+    if r.returncode: raise RuntimeError(f"{' '.join(a[:4])}: {r.stderr.strip()[-300:]}")
+    return r.stdout
+def image_id(ref): return run("docker", "image", "inspect", "-f", "{{.Id}}", ref).stdout.strip()
+def pull(d): must("docker", "compose", "pull", "-q", cwd=d)
+def works(check, wait=150):
+    end = time.time() + wait; good = 0
+    while time.time() < end:
+        good = good + 1 if check() else 0
+        if good == 4: return True  # steady, not just a lucky moment between crashes
+        time.sleep(4)
+    return False
+def load_bad():
+    try: return json.load(open(BAD))
+    except (OSError, ValueError): return []
+def update(app, check):
+    d = f"{BASE}/{app}"
+    if app == "proton" and open(d + "/active-country").read().strip() == "off": return "same", "turned off on the VPN page, so left alone"
+    refs = sorted(set(must("docker", "compose", "config", "--images", cwd=d).split()))
+    old = {r: image_id(r) for r in refs}
+    if not works(check, 40): return "failed", "was not working before the update, so left alone"
+    try: pull(d)
+    except RuntimeError as e:
+        for r, i in old.items(): run("docker", "tag", i, r)
+        return "failed", f"could not download: {e}"
+    new = {r: image_id(r) for r in refs}; bad = load_bad()
+    for r in refs:
+        if new[r] in bad: run("docker", "tag", old[r], r); new[r] = old[r]
+    if new == old: return "same", ""
+    copy = f"{KEEP}/{app}-{time.strftime('%Y%m%d-%H%M%S')}.tar"
+    try:
+        must("docker", "compose", "stop", cwd=d)
+        must("tar", "--numeric-owner", "--acls", "--xattrs", "-cpf", copy, "-C", BASE, app)
+        must("docker", "compose", "up", "-d", cwd=d)
+        if not works(check): raise RuntimeError("did not work after the update")
+    except Exception as e:
+        why = str(e); print(f"{app}: {why}; putting the old version back", flush=True)
+        run("docker", "compose", "stop", cwd=d)
+        for r, i in old.items(): run("docker", "tag", i, r)
+        with open(BAD, "w") as f: json.dump(sorted(set(bad) | {new[r] for r in refs if new[r] != old[r]}), f)
+        if os.path.exists(copy) and "tar" not in why.split(":")[0]:
+            # empty the folder but keep the folder itself, then restore the copy
+            must("find", d, "-mindepth", "1", "-delete"); must("tar", "--numeric-owner", "--acls", "--xattrs", "-xpf", copy, "-C", BASE)
+        run("docker", "compose", "up", "-d", "--force-recreate", cwd=d)
+        return "failed", why + ("; old version restored" if works(check) else "; OLD VERSION ALSO NOT WORKING")
+    for f in sorted(glob.glob(f"{KEEP}/{app}-2*.tar"))[:-2]: os.remove(f)
+    for r in refs:
+        if new[r] != old[r]: run("docker", "image", "rm", old[r])
+    return "updated", ""
+def main(names):
+    os.umask(0o077); os.makedirs(KEEP, exist_ok=True)
+    lock = open("/run/update-apps.lock", "w")
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError: sys.exit("Already running")
+    res = {"updated": [], "same": [], "failed": []}
+    for app, check in APPS.items():
+        if names and app not in names or not os.path.exists(f"{BASE}/{app}/compose.yaml"): continue
+        try: kind, note = update(app, check)
+        except Exception as e: kind, note = "failed", str(e)
+        res[kind].append(app); print(f"{app}: {kind} {note}".strip(), flush=True)
+    if not names:
+        with open(OUT + ".new", "w") as f: json.dump({"time": int(time.time()), "updated": res["updated"], "failed": res["failed"]}, f)
+        os.chmod(OUT + ".new", 0o644); os.replace(OUT + ".new", OUT)
+    return 1 if res["failed"] else 0
+if __name__ == "__main__": sys.exit(main(sys.argv[1:]))

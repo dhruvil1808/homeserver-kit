@@ -1,0 +1,43 @@
+#!/bin/bash
+# Uses the network cable when it works, and Wi-Fi when it doesn't. Only one is on at a time.
+# The cable borrows the Wi-Fi card's hardware address, so the router gives both the same address (@@LAN_IP@@).
+# Wi-Fi itself is set up in /etc/network/interfaces as before; the cable in /etc/network/interfaces.d/lan.
+# To go back to Wi-Fi only: sudo systemctl disable --now home-net, then restart the server.
+W=@@WIFI_IF@@; IP=@@LAN_IP@@; GW=@@ROUTER_IP@@; MAC=$(cat /sys/class/net/$W/address); hold=0; tried=0; bad=0
+say(){ echo "$*"; }
+adapter(){ local d; for d in /sys/class/net/@@CABLE_IF@@ /sys/class/net/enx*; do [ -e "$d/device" ] && { basename "$d"; return; }; done; return 1; }
+cable(){ [ "$(cat "/sys/class/net/$1/carrier" 2>/dev/null)" = 1 ]; }
+isup(){ ifquery --state "$1" >/dev/null 2>&1; }
+ready(){ # switch the adapter on so it can tell whether a cable is in, without using it yet
+  [ "$(cat /sys/class/net/$1/flags)" != "" ] && (( $(cat /sys/class/net/$1/flags) & 1 )) && [ "$(cat /sys/class/net/$1/address)" = "$MAC" ] && return
+  echo 0 > /proc/sys/net/ipv6/conf/$1/accept_ra; ip link set "$1" down; ip link set "$1" address "$MAC"; ip link set "$1" up; sleep 4; }
+works(){ local i; for i in 1 2 3 4 5 6 7 8 9 10; do ip -4 -br addr show "$1" 2>/dev/null | grep -q " $IP/" && ping -q -c1 -W1 -I "$1" $GW >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+# a cable can look plugged in and still not carry anything, so ask the router: at least 3 of 4 answers
+steady(){ local n; n=$(ping -q -c4 -i0.3 -W1 -I "$1" $GW 2>/dev/null | sed -n 's/.* \([0-9]*\) received.*/\1/p'); (( ${n:-0} >= 3 )); }
+wifi(){ isup $W && return; (( SECONDS - tried < 20 && tried > 0 )) && return; tried=$SECONDS; timeout 60 ifup $W >/dev/null 2>&1; works $W && say "Using Wi-Fi" || say "Wi-Fi is not connected yet"; }
+drop(){ local d; for d in $(ifquery --state | sed -n 's/=lan$//p'); do timeout 20 ifdown --force "$d=lan" >/dev/null 2>&1 || timeout 20 ifdown --force "$d" >/dev/null 2>&1; done; }
+for i in $(seq 60); do [ "$(systemctl is-active ifup@$W)" = activating ] || break; sleep 1; done
+while :; do
+  d=$(adapter); on=$(ifquery --state | sed -n 's/=lan$//p' | head -1)
+  if [ -n "$on" ]; then
+    if [ "$on" != "$d" ] || ! cable "$on"; then sleep 2; { [ "$on" = "$(adapter)" ] && cable "$on"; } || { say "Cable lost, changing to Wi-Fi"; drop; tried=0; bad=0; wifi; }
+    elif steady "$on"; then (( bad > 0 )) && bad=$((bad - 1))
+    else
+      bad=$((bad + 2))
+      if (( bad >= 6 )); then
+        say "The cable is plugged in but not working. Changing to Wi-Fi, trying the cable again in 10 minutes"
+        drop; tried=0; bad=0; hold=$((SECONDS + 600)); wifi
+        works $W || hold=$((SECONDS + 60)) # Wi-Fi is no better, so the cable may not be to blame
+      fi
+    fi
+  else
+    [ -n "$d" ] && ready "$d"
+    if [ -n "$d" ] && cable "$d" && (( SECONDS >= hold )); then
+      say "Cable found on $d, changing to it"; timeout 30 ifdown --force $W >/dev/null 2>&1
+      timeout 40 ifup "$d=lan" 2>&1 | grep -iE 'error|fail'
+      if works "$d"; then say "Using the cable at $(cat /sys/class/net/$d/speed) Mbps"
+      else say "The cable did not give a working connection. Back to Wi-Fi, trying again in 10 minutes"; drop; hold=$((SECONDS + 600)); tried=0; wifi; fi
+    else [ -z "$d" ] && hold=0; wifi; fi
+  fi
+  sleep 2
+done

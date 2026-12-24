@@ -1,0 +1,8 @@
+[Unit]
+Description=Try the media drive again
+StartLimitIntervalSec=15min
+StartLimitBurst=3
+[Service]
+Type=oneshot
+ExecStart=/bin/sleep 20
+ExecStart=/usr/bin/systemctl start --no-block srv-data.mount

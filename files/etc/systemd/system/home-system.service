@@ -1,0 +1,16 @@
+[Unit]
+Description=Power + firewall control for the home dashboard
+Before=docker.service
+[Service]
+ExecStart=/usr/local/sbin/home-system
+RuntimeDirectory=home-system
+StateDirectory=home-system
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+[Install]
+WantedBy=multi-user.target

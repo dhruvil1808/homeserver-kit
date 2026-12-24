@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="apple-touch-icon" href="/icon2.png"><link rel="icon" href="/icon2.png"><meta name="theme-color" content="#080c13"><link rel="stylesheet" href="/console.css">
+<title>Screensaver photos</title><style>
+body{height:100svh;overflow:hidden;gap:clamp(.5rem,1.4vh,1rem);padding:clamp(.7rem,2vw,1.8rem)}main{gap:clamp(.5rem,1.4vh,.9rem)}.pagetitle{font-size:clamp(1.3rem,3.6vw,2.2rem)}
+[hidden]{display:none!important}
+#grid{flex:1;min-height:0;display:grid;gap:.45rem;touch-action:pan-y}
+.ph{position:relative;padding:0;border:0;border-radius:.6rem;overflow:hidden;background:var(--surface);cursor:pointer;min-width:0;min-height:0}
+.ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.ph::after{content:"";position:absolute;right:.4rem;top:.4rem;width:1.7rem;height:1.7rem;border-radius:50%;border:2px solid #fff;background:#0007;box-sizing:border-box}
+.ph[aria-pressed=true]{outline:3px solid var(--mint);outline-offset:-3px}.ph[aria-pressed=true]::after{content:"\2713";background:var(--mint);color:#06231a;border-color:var(--mint);font-weight:800;display:grid;place-items:center}
+.bar{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:.6rem}.b{min-height:2.75rem;padding:0 1.1em;border-radius:.8rem;border:1px solid var(--line2);background:#ffffff0a;color:var(--text);font:inherit;font-weight:700;cursor:pointer}.b:disabled{opacity:.35}.b[aria-pressed=true]{background:#5fa0ff2e;border-color:var(--azure)}
+#jump{flex:1 1 6rem;min-width:5rem;height:2.75rem;accent-color:var(--azure)}#pos{color:var(--muted);font-weight:600;white-space:nowrap}
+#gate{margin:auto;width:min(24rem,100%);padding:1.4rem;border-radius:1.2rem;background:var(--surface);border:1px solid var(--line)}#gate p{color:var(--muted);margin:.3rem 0 1rem}#gate h2{margin:0}
+#pw{width:100%;min-height:2.9rem;padding:0 .8rem;border:1px solid var(--line2);border-radius:.8rem;background:#0b1320;color:var(--text);font:inherit;font-size:1.2rem;letter-spacing:.1em;-webkit-text-security:disc}
+#gate .b{width:100%;background:var(--azure);color:#071019;border:0}#gate #err{color:var(--coral);min-height:1.4em;margin:.4rem 0}
+#none{margin:auto;color:var(--muted);text-align:center;grid-column:1/-1}
+@media(max-width:46rem){#jump{order:9;flex-basis:100%;height:2rem}.bar .b{padding:0 .8em}.statusline{font-size:.9rem}}
+</style></head><body><div id="bgfx"></div><header class="topbar">
+<a class="home" href="/home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Home</a>
+<h1 class="pagetitle">Screensaver photos</h1><div class="statusline" id="state" role="status"></div></header>
+<main><form id="gate" hidden><h2>Enter the System password</h2><p>Then choose the photos to show on the laptop.</p><input id="pw" aria-label="System password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64"><p id="err" role="alert"></p><button class="b">Open</button></form>
+<section id="grid" hidden></section><div class="bar" id="bar" hidden><button class="b" id="prev" type="button" aria-label="Previous page">&#8249;</button><span id="pos"></span><button class="b" id="next" type="button" aria-label="Next page">&#8250;</button><input id="jump" type="range" min="1" value="1" aria-label="Page"><button class="b" id="page" type="button"></button><button class="b" id="only" type="button" aria-pressed="false">Chosen only</button></div></main>
+<script>
+const $=i=>document.getElementById(i);let all=[],chosen=new Set(),view=[],first=0,n=1,only=false,queue=Promise.resolve();
+const api=(p,d)=>fetch('/api/extras/frame/'+p,d?{method:'POST',headers:{'X-Home':'1','Content-Type':'application/json'},body:JSON.stringify(d)}:{cache:'no-store'});
+const count=()=>$('state').textContent=chosen.size?chosen.size+' chosen':'None chosen yet';
+function gate(on){$('gate').hidden=!on;$('grid').hidden=$('bar').hidden=on;if(on){$('state').textContent='';$('pw').focus()}}
+async function load(){try{const r=await api('list');if(r.status===401)return gate(true);if(!r.ok)throw 0;const d=await r.json();all=d.photos;chosen=new Set(d.chosen);gate(false);setView();count()}catch{$('state').textContent='Can\u2019t reach the server'}}
+function setView(){view=only?all.filter(i=>chosen.has(i)):all;draw()}
+function draw(){const g=$('grid');if(g.hidden)return;const w=g.clientWidth,h=g.clientHeight,cols=w<600?3:Math.max(3,Math.round(w/230)),rows=Math.max(1,Math.round(h/(w/cols*.72)));n=cols*rows;g.style.gridTemplate=`repeat(${rows},minmax(0,1fr))/repeat(${cols},minmax(0,1fr))`;
+ const pages=Math.max(1,Math.ceil(view.length/n)),p=Math.min(Math.floor(first/n),pages-1);first=p*n;$('pos').textContent=`${p+1} of ${pages}`;$('jump').max=pages;$('jump').value=p+1;$('prev').disabled=!p;$('next').disabled=p>=pages-1;
+ g.replaceChildren(...view.slice(first,first+n).map((i,k)=>{const b=document.createElement('button');b.type='button';b.className='ph';b.dataset.i=i;b.setAttribute('aria-label','Photo '+(first+k+1));b.setAttribute('aria-pressed',chosen.has(i));const m=new Image;m.alt='';m.src='/api/extras/frame/thumb/'+i;b.append(m);b.onclick=()=>set([i],!chosen.has(i));return b}));
+ if(!view.length)g.innerHTML='<p id="none">'+(only?'No photos chosen yet.':'No photos found on the media drive.')+'</p>';pageBtn()}
+function pageBtn(){const s=view.slice(first,first+n);$('page').disabled=!s.length;$('page').textContent=s.length&&s.every(i=>chosen.has(i))?'Clear page':'Add page'}
+function mark(){document.querySelectorAll('.ph').forEach(b=>b.setAttribute('aria-pressed',chosen.has(b.dataset.i)));count();pageBtn()}
+function set(ids,on){ids.forEach(i=>on?chosen.add(i):chosen.delete(i));mark();queue=queue.then(async()=>{try{const r=await api('pick',{ids,on});if(r.status===401)return gate(true);if(!r.ok)throw 0}catch{await load();$('state').textContent='That didn\u2019t save. Try again.'}})}
+const go=d=>{const f=first+d*n;if(f>=0&&f<view.length){first=f;draw()}};$('prev').onclick=()=>go(-1);$('next').onclick=()=>go(1);$('jump').onchange=()=>{first=($('jump').value-1)*n;draw()};$('jump').oninput=()=>$('pos').textContent=`${$('jump').value} of ${$('jump').max}`;
+$('page').onclick=()=>{const s=view.slice(first,first+n);set(s,!s.every(i=>chosen.has(i)))};$('only').onclick=()=>{only=!only;$('only').setAttribute('aria-pressed',only);first=0;setView()};
+addEventListener('keydown',e=>{if($('grid').hidden||e.target.id==='jump')return;if(e.key==='ArrowRight')go(1);if(e.key==='ArrowLeft')go(-1)});
+let x0=null;$('grid').addEventListener('touchstart',e=>x0=e.touches[0].clientX,{passive:true});$('grid').addEventListener('touchend',e=>{const d=e.changedTouches[0].clientX-x0;if(Math.abs(d)>60){e.preventDefault();go(d<0?1:-1)}});
+$('gate').onsubmit=async e=>{e.preventDefault();$('err').textContent='';try{const r=await api('unlock',{password:$('pw').value}),d=await r.json();$('pw').value='';if(r.ok)return load();$('err').textContent=d.error}catch{$('err').textContent='Can\u2019t reach the server'}};
+addEventListener('resize',draw);load();
+</script></body></html>

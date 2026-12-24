@@ -1,0 +1,63 @@
+#!/usr/bin/python3 -I
+# Writes the readings shown on http://goto/home. Contains totals only, never site names or devices.
+import datetime, glob, json, os, shutil, sqlite3, subprocess, time
+OUT = "/opt/apps/goto/site/readings.json"; STATE = "/var/lib/home-readings.json"
+LOG = "/opt/AdGuardHome/data/querylog.json"
+now = datetime.datetime.now().astimezone(); today = now.date().isoformat()
+r = {"time": int(time.time())}
+try: st = json.load(open(STATE))
+except Exception: st = {}
+if st.get("day") != today: st = {"day": today, "pos": st.get("pos", 0), "ino": st.get("ino"), "all": 0, "blocked": 0}
+try:
+    f = open(LOG, "rb"); s = os.fstat(f.fileno())
+    if st.get("ino") != s.st_ino or s.st_size < st["pos"]: st["pos"] = 0; st["ino"] = s.st_ino
+    f.seek(st["pos"])
+    for line in f:
+        if not line.endswith(b"\n"): break
+        st["pos"] += len(line)
+        try: e = json.loads(line)
+        except ValueError: continue
+        t = e.get("T", "")
+        try: day = datetime.datetime.fromisoformat(t[:19] + t[-6:] if t[-6:-5] in "+-" else t[:19] + "+00:00").astimezone().date().isoformat()
+        except ValueError: continue
+        if day == today:
+            st["all"] += 1; st["blocked"] += (e.get("Result") or {}).get("IsFiltered") is True
+    json.dump(st, open(STATE, "w")); r["blocked"] = st["blocked"]; r["lookups"] = st["all"]
+except OSError: pass
+try:
+    db = glob.glob("/opt/apps/speedtest/config/**/*.sqlite", recursive=True)[0]
+    row = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=3).execute("select download,upload from results where status='completed' order by id desc limit 1").fetchone()
+    if row: r["down"], r["up"] = (round(v * 8 / 1e6) for v in row)
+except Exception: pass
+try:
+    q = "select (select status from heartbeat h where h.monitor_id=m.id order by id desc limit 1) from monitor m where active=1"
+    ups = [x[0] for x in sqlite3.connect("file:/opt/apps/uptime-kuma/data/kuma.db?mode=ro", uri=True, timeout=3).execute(q)]
+    r["checks"] = len(ups); r["checks_up"] = ups.count(1)
+except Exception: pass
+try:
+    t = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, timeout=10).stdout)
+    r["devices"] = sum(1 for x in (t.get("Peer") or {}).values() if x["Online"] and x.get("HostName") != "proton")
+except Exception: pass
+try: r["vpn"] = open("/opt/apps/proton/active-country").read().strip()
+except OSError: pass
+for z in glob.glob("/sys/class/thermal/thermal_zone*"):
+    try:
+        if open(z + "/type").read().strip() == "x86_pkg_temp": r["temp"] = round(int(open(z + "/temp").read()) / 1000)
+    except OSError: pass
+r["free_gb"] = round(shutil.disk_usage("/").free / 1e9)
+try:
+    du = shutil.disk_usage("/srv/data"); r["data_used"] = round(du.used / 1e9); r["data_total"] = round(du.total / 1e9)
+except OSError: pass
+try: r["uptime"] = int(float(open("/proc/uptime").read().split()[0]))
+except OSError: pass
+try: r["load"] = round(os.getloadavg()[0], 2)
+except OSError: pass
+try:
+    mi = {}
+    for line in open("/proc/meminfo"):
+        k, v = line.split(":", 1); mi[k] = int(v.split()[0])
+    r["ram_total"] = round(mi["MemTotal"] / 1e6, 1); r["ram_used"] = round((mi["MemTotal"] - mi["MemAvailable"]) / 1e6, 1)
+except Exception: pass
+tmp = OUT + ".tmp"
+with open(tmp, "w") as f: json.dump(r, f)
+os.chmod(tmp, 0o644); os.replace(tmp, OUT)

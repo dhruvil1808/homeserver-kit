@@ -1,0 +1,244 @@
+#!/usr/bin/python3 -I
+"""Screensaver photos (goto/frame), weather on the home page, and the family board (goto/board).
+Listens on a private socket that only the goto (Caddy) container can reach.
+Choices and board: /var/lib/home-extras (in the nightly backup). Small photo copies: /var/cache/home-extras (not backed up, remade when missing).
+The original photos are only ever read."""
+import datetime, hashlib, http.client, http.server, json, os, queue, re, secrets, socket, socketserver, threading, time, urllib.parse, urllib.request
+from PIL import Image, ImageOps
+SOCK = "/run/home-extras/api.sock"; SYSTEM = "/run/home-system/api.sock"
+PHOTOS = "/srv/data/photos"; LIB = "/var/lib/home-extras/"; THUMBS = "/var/cache/home-extras/thumb/"; BIGS = "/var/cache/home-extras/big/"
+HOSTS = {"goto", "@@TS_HOST@@", "goto.internal", "@@LAN_IP@@", "@@NAME@@", "@@TS_IP@@"}
+lock = threading.RLock()
+def load(name, default):
+    try: return json.load(open(LIB + name))
+    except FileNotFoundError: return default
+def save(name, d):
+    with open(LIB + name + ".new", "w") as f: json.dump(d, f); f.flush(); os.fsync(f.fileno())
+    os.replace(LIB + name + ".new", LIB + name)
+
+# ---- photos ----
+index = {}; scanned = 0; jobs = queue.PriorityQueue(); chosen = load("frame.json", [])
+def scan():
+    global index, scanned
+    with lock:
+        if time.monotonic() - scanned < 60 and index: return index
+        found = {}
+        for base, dirs, files in os.walk(PHOTOS):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for f in sorted(files):
+                p = os.path.join(base, f)
+                if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp")) and not f.startswith(".") and not os.path.islink(p):
+                    found[hashlib.sha256(os.path.relpath(p, PHOTOS).encode()).hexdigest()[:20]] = p
+        if found: index = found
+        scanned = time.monotonic(); return index
+def shrink(src, dst, side, quality):
+    with Image.open(src) as im:
+        im.draft("RGB", (side, side)); icc = im.info.get("icc_profile")
+        im = ImageOps.exif_transpose(im).convert("RGB"); im.thumbnail((side, side), Image.LANCZOS)
+        im.info.clear(); im.save(dst + ".new", "JPEG", quality=quality, icc_profile=icc)   # no location or camera details in the copy
+    os.replace(dst + ".new", dst)
+making = threading.Lock()
+def make(kind, i):
+    dst = (BIGS if kind == "big" else THUMBS) + i + ".jpg"
+    if os.path.exists(dst): return dst
+    src = scan().get(i)
+    if not src: return None
+    with making:
+        if not os.path.exists(dst): shrink(src, dst, *((1920, 82) if kind == "big" else (360, 72)))
+    return dst
+def worker():
+    while True:
+        _, kind, i = jobs.get()
+        try:
+            if kind == "thumb" or i in chosen: make(kind, i)
+        except Exception as e: print("photo:", i, type(e).__name__, e, flush=True)
+def prepare():
+    for i in list(chosen): jobs.put((0, "big", i))
+    while not scan(): time.sleep(20)   # the media drive can appear a little after boot
+    for i in list(index):
+        if not os.path.exists(THUMBS + i + ".jpg"): jobs.put((1, "thumb", i))
+def pick(ids, on):
+    global chosen
+    with lock:
+        ids = [i for i in ids if isinstance(i, str) and (i in index or i in chosen)]
+        new = [i for i in chosen if on or i not in ids]
+        if on: new += [i for i in dict.fromkeys(ids) if i not in chosen]
+        gone = set(chosen) - set(new); save("frame.json", new); chosen = new
+    for i in gone:
+        try: os.unlink(BIGS + i + ".jpg")
+        except FileNotFoundError: pass
+    if on:
+        for i in ids: jobs.put((0, "big", i))
+
+# ---- weather (Open-Meteo, no account). Nothing is sent while it is off ----
+wx = load("weather.json", {"on": False, "place": None}); now_wx = None; poke = threading.Event()
+def get(host, path, **q):
+    r = urllib.request.Request(f"https://{host}{path}?" + urllib.parse.urlencode(q), headers={"User-Agent": "home-dashboard"})
+    with urllib.request.urlopen(r, timeout=15) as f: return json.loads(f.read(300000))
+SKY = [((0,), "Clear"), ((1, 2), "Partly cloudy"), ((3,), "Cloudy"), ((45, 48), "Fog"), (range(51, 58), "Drizzle"), (range(61, 68), "Rain"), (range(71, 78), "Snow"), (range(80, 83), "Showers"), ((85, 86), "Snow showers"), (range(95, 100), "Thunderstorm")]
+def weather():
+    global now_wx
+    while True:
+        wait = 1800; p = wx.get("place")
+        if wx["on"] and p:
+            try:
+                at = {"latitude": p["lat"], "longitude": p["lon"], "timezone": "auto"}
+                d = get("api.open-meteo.com", "/v1/forecast", current="temperature_2m,weather_code", daily="temperature_2m_max,temperature_2m_min,precipitation_probability_max", forecast_days=1, **at)
+                try: aqi = round(get("air-quality-api.open-meteo.com", "/v1/air-quality", current="us_aqi", **at)["current"]["us_aqi"])
+                except Exception as e: aqi = None; print("air:", type(e).__name__, flush=True)
+                code = d["current"]["weather_code"]; day = d["daily"]
+                got = {"time": int(time.time()), "temp": round(d["current"]["temperature_2m"]), "sky": next((n for c, n in SKY if code in c), ""),
+                       "max": round(day["temperature_2m_max"][0]), "min": round(day["temperature_2m_min"][0]), "rain": day["precipitation_probability_max"][0], "aqi": aqi}
+                if wx.get("place") == p: now_wx = got
+            except Exception as e: print("weather:", type(e).__name__, flush=True); wait = 300
+        poke.wait(wait); poke.clear()
+def weather_out():
+    fresh = now_wx if wx["on"] and now_wx and time.time() - now_wx["time"] < 3 * 3600 else None
+    return {"on": wx["on"], "place": (wx.get("place") or {}).get("name"), "now": fresh}
+searches = []
+def cities(q):
+    global searches
+    with lock:
+        searches = [t for t in searches if time.monotonic() - t < 60]
+        if len(searches) >= 20: return None
+        searches.append(time.monotonic())
+    r = get("geocoding-api.open-meteo.com", "/v1/search", name=q, count=5, language="en", format="json").get("results") or []
+    return [{"name": x["name"], "area": ", ".join(v for v in (x.get("admin1"), x.get("country")) if v), "lat": round(x["latitude"], 2), "lon": round(x["longitude"], 2)} for x in r]
+
+# ---- family board ----
+board = load("board.json", [])
+def when(b, today):
+    """Next date this item matters, or None for a note."""
+    if b["type"] == "note": return None
+    if b["type"] == "reminder": return datetime.date.fromisoformat(b["date"])
+    m, d = int(b["date"][5:7]), int(b["date"][8:10])
+    for y in (today.year, today.year + 1):
+        try: x = datetime.date(y, m, d)
+        except ValueError: x = datetime.date(y, 2, 28)   # born on 29 February
+        if x >= today: return x
+def board_out():
+    today = datetime.date.today(); out = []
+    for b in list(board):
+        w = when(b, today); out.append({**b, "next": w and w.isoformat(), "days": None if w is None else (w - today).days})
+    dated = sorted((b for b in out if b["days"] is not None), key=lambda b: (b["days"], b.get("time") or ""))
+    return dated + sorted((b for b in out if b["days"] is None), key=lambda b: -b["made"])
+def next_up():
+    items = board_out(); soon = [b for b in items if b["days"] is not None and b["days"] <= 30]
+    notes = [b for b in items if b["days"] is None]
+    return {"item": (soon or notes or [None])[0], "count": len(items)}
+def add(d):
+    kind, text, date, at = d.get("type"), d.get("text"), d.get("date"), d.get("time") or None
+    if kind not in ("note", "reminder", "birthday") or not isinstance(text, str): return "Bad request"
+    text = " ".join("".join(c for c in text if c.isprintable() or c.isspace()).split())
+    if not text: return "Write something first"
+    if len(text) > 70: return "Keep it under 70 characters"
+    b = {"id": secrets.token_hex(6), "type": kind, "text": text, "made": int(time.time())}
+    if kind != "note":
+        try: b["date"] = datetime.date.fromisoformat(date).isoformat()
+        except (TypeError, ValueError): return "Choose a date"
+        if kind == "reminder" and at:
+            if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(at)): return "Choose a valid time"
+            b["time"] = at
+    with lock:
+        if len(board) >= 200: return "The board is full. Delete something first."
+        save("board.json", board + [b]); board.append(b)
+
+# ---- System password for the photo page: checked, with its lockout after wrong guesses, by home-system ----
+sessions = {}
+class Unix(http.client.HTTPConnection):
+    def connect(self): self.sock = socket.socket(socket.AF_UNIX); self.sock.settimeout(20); self.sock.connect(SYSTEM)
+def check_password(pw, who):
+    try:
+        c = Unix("goto"); c.request("POST", "/check-password", json.dumps({"password": str(pw)[:64]}), {"X-Home": "1", "Content-Type": "application/json", "X-Forwarded-For": who})
+        r = c.getresponse(); return r.status, json.loads(r.read() or b"{}")
+    except Exception as e: print("password:", type(e).__name__, flush=True); return 503, {"error": "Can\u2019t check the password right now"}
+
+class H(http.server.BaseHTTPRequestHandler):
+    timeout = 30
+    def address_string(self): return "goto"
+    def log_message(self, *a): pass
+    def out(self, code, d, cookie=None):
+        b = json.dumps(d).encode(); self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b)))
+        if cookie: self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        if self.command != "HEAD": self.wfile.write(b)
+    def image(self, path):
+        try: b = open(path, "rb").read() if path else None
+        except OSError: b = None
+        if b is None: return self.out(404, {"error": "Not found"})
+        self.send_response(200); self.send_header("Content-Type", "image/jpeg"); self.send_header("X-Content-Type-Options", "nosniff"); self.send_header("Content-Length", str(len(b))); self.end_headers()
+        if self.command != "HEAD": self.wfile.write(b)
+    def who(self): return self.headers.get("X-Forwarded-For", "?").split(",")[-1].strip()   # set by Caddy, not by the visitor
+    def own_screen(self): return bool(re.match(r"(127\.|172\.(1[6-9]|2\d|3[01])\.)", self.who()))
+    def allowed(self):
+        m = re.search(r"(?:^|;\s*)frame=([0-9a-f]{48})", self.headers.get("Cookie", "")); t = m and m[1]
+        with lock:
+            for k in [k for k, v in sessions.items() if v < time.monotonic()]: del sessions[k]
+            if t not in sessions: return False
+            sessions[t] = time.monotonic() + 1800; return True
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path); p = u.path
+        if p == "/health": return self.out(200, {"ok": True})
+        if p == "/home": return self.out(200, {"weather": weather_out(), "board": next_up()})
+        if p == "/board": return self.out(200, {"items": board_out()})
+        if p == "/city":
+            q = urllib.parse.parse_qs(u.query).get("q", [""])[0].strip()[:60]
+            if not wx["on"] or len(q) < 2: return self.out(400, {"error": "Type a city"})
+            try: r = cities(q)
+            except Exception: return self.out(502, {"error": "Can\u2019t reach the weather service"})
+            return self.out(429, {"error": "Too many searches. Wait a minute."}) if r is None else self.out(200, {"cities": r})
+        if p == "/frame/show" or p.startswith("/frame/big/"):   # the laptop's own screen only
+            if not self.own_screen(): return self.out(403, {"error": "Not allowed"})
+            if p == "/frame/show": return self.out(200, {"photos": [i for i in chosen if os.path.exists(BIGS + i + ".jpg")]})
+            i = p[11:]; return self.image(BIGS + i + ".jpg" if i in chosen else None)
+        if p == "/frame/list" or p.startswith("/frame/thumb/"):
+            if not self.allowed(): return self.out(401, {"error": "Enter the password"})
+            if p == "/frame/list": return self.out(200, {"photos": list(scan()), "chosen": chosen})
+            i = p[13:]
+            try: return self.image(make("thumb", i) if i in index else None)
+            except Exception: return self.out(404, {"error": "Can\u2019t read this photo"})
+        self.out(404, {"error": "Not found"})
+    do_HEAD = do_GET
+    def do_POST(self):
+        global now_wx, board
+        # Only our own pages can send this: other sites can't set this header or use our host name.
+        if self.headers.get("X-Home") != "1" or self.headers.get("Host", "").split(":")[0].lower() not in HOSTS: return self.out(403, {"error": "Not allowed"})
+        try:
+            n = int(self.headers.get("Content-Length", 0) or 0)
+            if not 0 <= n <= 8000: raise ValueError
+            d = json.loads(self.rfile.read(n)) if n else {}
+            if not isinstance(d, dict): raise ValueError
+        except ValueError: return self.out(400, {"error": "Bad request"})
+        if self.path == "/board/add":
+            err = add(d); return self.out(400, {"error": err}) if err else self.out(200, {"items": board_out()})
+        if self.path == "/board/delete":
+            with lock: left = [b for b in board if b["id"] != d.get("id")]; save("board.json", left); board = left
+            return self.out(200, {"items": board_out()})
+        if self.path == "/weather":
+            new = dict(wx)
+            if isinstance(d.get("on"), bool): new["on"] = d["on"]
+            if "place" in d:
+                try:
+                    q = d["place"]; lat, lon = round(float(q["lat"]), 2), round(float(q["lon"]), 2)
+                    if not (-90 <= lat <= 90 and -180 <= lon <= 180): raise ValueError
+                    new["place"] = {"name": str(q["name"])[:60], "lat": lat, "lon": lon}
+                except (KeyError, TypeError, ValueError): return self.out(400, {"error": "Bad request"})
+            with lock: save("weather.json", new); wx.update(new)
+            if "place" in d or not wx["on"]: now_wx = None
+            poke.set(); return self.out(200, weather_out())
+        if self.path == "/frame/unlock":
+            code, r = check_password(d.get("password", ""), self.who())
+            if code != 200: return self.out(code, r)
+            t = secrets.token_hex(24)
+            with lock: sessions[t] = time.monotonic() + 1800
+            return self.out(200, {"ok": True}, f"frame={t}; Path=/api/extras/frame; HttpOnly; SameSite=Strict")
+        if self.path == "/frame/pick":
+            if not self.allowed(): return self.out(401, {"error": "Enter the password"})
+            if not isinstance(d.get("ids"), list) or not isinstance(d.get("on"), bool): return self.out(400, {"error": "Bad request"})
+            pick(d["ids"], d["on"]); return self.out(200, {"count": len(chosen)})
+        self.out(404, {"error": "Not found"})
+class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
+for x in (THUMBS, BIGS): os.makedirs(x, exist_ok=True)
+if os.path.exists(SOCK): os.unlink(SOCK)
+for f in (worker, prepare, weather): threading.Thread(target=f, daemon=True).start()
+os.umask(0o177); Srv(SOCK, H).serve_forever()

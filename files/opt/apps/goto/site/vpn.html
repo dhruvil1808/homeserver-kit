@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>VPN</title>
+<meta name="apple-mobile-web-app-title" content="VPN">
+<link rel="apple-touch-icon" href="/icon2.png"><link rel="icon" href="/icon2.png">
+<link rel="preload" href="/anek.ttf" as="font" type="font/ttf" crossorigin>
+<meta name="theme-color" content="#080c13">
+<link rel="stylesheet" href="/console.css">
+<style>
+#places{list-style:none;margin:0;padding:0;display:grid;gap:clamp(.7rem,1.4vw,1.1rem);grid-template-columns:repeat(auto-fit,minmax(14rem,1fr))}
+.place{position:relative;overflow:hidden;width:100%;min-height:clamp(9rem,24vh,15rem);padding:clamp(1rem,1.6vw,1.4rem);
+ border:1px solid var(--line);border-radius:1.2rem;background:linear-gradient(180deg,#ffffff0a,#0000 40%),var(--surface);
+ color:var(--text);font:inherit;text-align:left;display:flex;flex-direction:column;cursor:pointer;transition:border-color .14s,transform .12s,box-shadow .14s}
+.place::before{content:"";position:absolute;left:0;top:0;height:100%;width:3px;background:var(--accent);opacity:.85}
+.place b{position:relative;font-size:clamp(1.7rem,3vw,2.2rem);font-weight:700;font-stretch:84%;line-height:1}
+.place span{position:relative;margin-top:auto;color:var(--muted);font-weight:600}
+.place svg{position:absolute;right:-6%;bottom:-14%;width:58%;height:58%;opacity:.16}
+.place:hover{border-color:var(--line2)}.place:active{transform:scale(.98)}
+.place[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),0 0 2rem #5fa0ff2e}
+.place[aria-pressed=true] span{color:var(--mint)}
+.place[data-id=japan]{--accent:var(--coral)}.place[data-id=canada]{--accent:var(--coral)}
+.place[data-id=off]{--accent:var(--muted)}.place[data-id=off][aria-pressed=true]{box-shadow:0 0 0 1px var(--accent)}.place[data-id=off][aria-pressed=true] span{color:var(--text)}
+@media (max-width:34rem){.place{min-height:clamp(5.6rem,15svh,9rem)}}
+.busy span{color:var(--amber)}.busy svg{animation:p 1.1s ease-in-out infinite alternate}@keyframes p{to{opacity:.4}}
+.place:disabled{cursor:progress}.place:disabled:not(.busy){opacity:.5}
+.here{background:var(--surface);border:1px solid var(--line);border-radius:1.2rem;padding:clamp(1rem,1.6vw,1.3rem)}
+.here h2{margin:0;font-size:1.2rem;font-weight:700}.here p{margin:.4rem 0 0;color:var(--muted);max-width:60ch}
+#ask{width:min(27rem,calc(100vw - 2.4rem));padding:1.3rem;border:1px solid #ffffff1c;border-radius:16px;background:var(--surface);color:var(--text);box-shadow:0 24px 70px #000a}
+#ask::backdrop{background:#040812cc;backdrop-filter:blur(3px)}
+#ask h2{margin:0 0 .5rem;font-size:1.18rem;font-weight:600}#ask p{margin:0;color:var(--muted);font-size:.93rem;line-height:1.5}
+#ask label{display:block;margin:.95rem 0 .35rem;font-size:.82rem;color:var(--dim)}
+#pw{width:100%;padding:.6rem .8rem;border:1px solid #ffffff22;border-radius:10px;background:#0b1320;color:var(--text);font:inherit;font-weight:700;letter-spacing:.1em;-webkit-text-security:disc}
+#ask #perr{color:var(--coral);min-height:1.5em;margin-top:.5rem}
+.prow{display:flex;gap:.6rem;margin-top:.7rem}.prow button{flex:1;padding:.7rem 1rem;border-radius:10px;border:1px solid #ffffff2e;background:none;color:var(--text);font:inherit;font-weight:600;cursor:pointer}
+.prow #pgo{border:0;background:var(--azure);color:#071019}.prow #pgo:disabled{opacity:.4;cursor:default}
+</style></head><body>
+<div id="bgfx"></div>
+<header class="topbar">
+ <a class="home" href="/home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Home</a>
+ <h1 class="pagetitle">VPN</h1>
+ <div class="statusline" id="state" role="status">Checking Proton</div>
+</header>
+<main>
+ <div class="rail">Exit country</div>
+ <ul id="places"></ul>
+ <section class="here"><h2 id="here">Checking this device</h2><p id="help"></p></section>
+</main>
+<dialog id="ask" aria-labelledby="pt"><form id="pform">
+ <h2 id="pt"></h2><p id="pd"></p>
+ <label for="pw">System password</label><input id="pw" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64">
+ <p id="perr" role="alert"></p>
+ <div class="prow"><button type="button" id="pno">Cancel</button><button id="pgo">Switch</button></div>
+</form></dialog>
+<script>
+const $=i=>document.getElementById(i);
+const ART={off:'<svg viewBox="0 0 24 24" preserveAspectRatio="xMaxYMax" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.6 6.6a7.6 7.6 0 1 0 10.8 0"/></svg>',
+japan:'<svg viewBox="0 0 100 100" preserveAspectRatio="xMaxYMax" aria-hidden="true"><circle cx="52" cy="52" r="42" fill="#d4213d"/></svg>',
+canada:'<svg viewBox="-2100 -2050 4200 4200" preserveAspectRatio="xMaxYMax" aria-hidden="true"><path fill="#fff" d="m-90 2030 45-863a95 95 0 0 0-111-98l-859 151 116-320a65 65 0 0 0-20-73l-941-762 212-99a65 65 0 0 0 34-79l-186-572 542 115a65 65 0 0 0 73-38l105-247 423 454a65 65 0 0 0 111-57l-204-1052 327 189a65 65 0 0 0 91-27l332-652 332 652a65 65 0 0 0 91 27l327-189-204 1052a65 65 0 0 0 111 57l423-454 105 247a65 65 0 0 0 73 38l542-115-186 572a65 65 0 0 0 34 79l212 99-941 762a65 65 0 0 0-20 73l116 320-859-151a95 95 0 0 0-111 98l45 863z"/></svg>'};
+const title=c=>c.replace(/(^|-)([a-z])/g,(m,a,b)=>(a?' ':'')+b.toUpperCase());
+const land=c=>{try{return new Intl.DisplayNames(['en'],{type:'region'}).of(c)}catch{return c}};
+let V=null,waiting=0;
+function draw(){
+ if(!V){$('state').textContent='Can\u2019t reach the server';document.querySelectorAll('.place').forEach(b=>b.disabled=true);return}
+ for(const c of [...V.countries,'off']){let b=document.querySelector(`.place[data-id="${c}"]`);
+  if(!b){const l=document.createElement('li');b=document.createElement('button');b.type='button';b.className='place';b.dataset.id=c;b.innerHTML=(ART[c]||'')+'<b></b><span></span>';b.querySelector('b').textContent=title(c);b.onclick=()=>go(c);l.append(b);$('places').append(l)}
+  const on=V.current===c&&(V.connected||c==='off')&&!V.switching,busy=V.switching===c;
+  b.setAttribute('aria-pressed',on);b.classList.toggle('busy',busy);b.disabled=!!V.switching;
+  b.querySelector('span').textContent=busy?(c==='off'?'Turning off':'Connecting'):on?(c==='off'?'VPN is off':'In use'):V.switching?'':c==='off'?'Turn the VPN off':V.off?'Turn on with '+title(c):'Switch to '+title(c)}
+ $('state').textContent=V.switching==='off'?'Turning off':V.switching?'Switching to '+title(V.switching)+', about 15 seconds':V.error?'That didn\u2019t work: '+V.error.replace(/^[a-z]/,m=>m.toUpperCase()):V.off?'Proton is off':V.connected?'Proton is connected through '+title(V.current):'Proton isn\u2019t connected. Choose a country to reconnect'}
+async function load(){try{const r=await fetch('/api/vpn',{cache:'no-store',signal:AbortSignal.timeout(20000)});V=r.ok?await r.json():null}catch{V=null}draw();
+ clearTimeout(waiting);const s=V&&V.switching;if(load.was&&!s)setTimeout(here,1500);load.was=s;waiting=setTimeout(()=>document.hidden||load(),s?2000:30000)}
+let want=null;
+function go(c){if(V.current===c&&(V.connected||c==='off'))return;want=c;const off=c==='off';$('pt').textContent=off?'Turn off the VPN?':V.off?'Turn on the VPN with '+title(c)+'?':'Switch to '+title(c)+'?';
+ $('pd').textContent=off?'Devices with their exit node set to proton will have no internet until you set it to None in Tailscale.':V.off?'This takes about 15 seconds.':'Devices using the VPN lose their connection for about 15 seconds.';$('pw').value=$('perr').textContent='';$('pgo').textContent=off?'Turn off':V.off?'Turn on':'Switch';ready();$('ask').showModal();$('pw').focus()}
+function ready(){$('pgo').disabled=!$('pw').value}
+$('pw').oninput=()=>{$('perr').textContent='';ready()};
+$('pno').onclick=()=>$('ask').close();
+$('ask').onclick=e=>{if(e.target===$('ask'))$('ask').close()};
+$('ask').onclose=()=>{$('pw').value=''};
+$('pform').onsubmit=async e=>{e.preventDefault();if($('pgo').disabled)return;const c=want,password=$('pw').value;$('pgo').disabled=true;
+ try{const r=await fetch('/api/vpn',{method:'POST',headers:{'X-Home':'1','Content-Type':'application/json'},body:JSON.stringify({country:c,password})}),d=await r.json();
+  if(!r.ok){$('perr').textContent=d.error||'That didn\u2019t work';$('pw').value='';$('pw').focus();ready();return}}
+ catch{$('perr').textContent='Can\u2019t reach the server';ready();return}
+ $('ask').close();V={...V,switching:c,error:null};load.was=c;draw();clearTimeout(waiting);waiting=setTimeout(load,2000)};
+async function here(){let loc;try{loc=(await(await fetch('https://1.1.1.1/cdn-cgi/trace',{cache:'no-store',signal:AbortSignal.timeout(8000)})).text()).match(/^loc=(\w\w)/m)[1]}catch{}
+ const on=loc&&V&&V.location===loc;
+ $('here').textContent=!loc?'Can\u2019t tell where this device appears':on?'This device is using Proton':'This device isn\u2019t using Proton';
+ $('help').textContent=!loc?'Check that this device is online, then reopen this page.':on?'Websites see you in '+land(loc)+'. To stop, open Tailscale and set Exit node to None.':'Websites see you in '+land(loc)+(V&&V.off?'. Turn Proton on above before choosing it in Tailscale.':'. To use Proton, open Tailscale, tap Exit node and choose proton.')}
+load().then(here);document.addEventListener('visibilitychange',()=>{if(!document.hidden)load().then(here)});
+</script></body></html>

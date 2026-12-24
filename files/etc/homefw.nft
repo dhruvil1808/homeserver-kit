@@ -1,0 +1,48 @@
+#!/usr/sbin/nft -f
+add table inet homefw
+delete table inet homefw
+table inet homefw {
+  # the home's own IPv6 range, filled in by homefw-ipv6 because it changes
+  set home6 { type ipv6_addr; flags interval; }
+  chain input {
+    type filter hook input priority 0; policy drop;
+    iif "lo" accept
+    ct state established,related accept
+    ct state invalid drop
+    iifname "tailscale0" accept
+    meta l4proto { icmp, ipv6-icmp } accept
+    udp sport 67 udp dport 68 accept
+    udp sport 547 udp dport 546 accept
+    udp dport 41641 accept
+    # apps in Docker: Uptime Kuma may check the ad blocker, Jellyfin and Speedtest need nothing here
+    iifname "br-kuma" tcp dport 3000 accept
+    iifname { "br-jellyfin", "br-speedtest", "br-kuma" } drop
+    iifname "br-*" accept
+    iifname "docker0" accept
+    ip saddr @@LAN_NET@@ tcp dport { 22, 53, 80, 443, 445 } accept
+    ip saddr @@LAN_NET@@ udp dport { 53, 5353, 8555 } accept
+    ip6 saddr fe80::/10 tcp dport { 22, 53, 80, 443, 445 } accept
+    ip6 saddr fe80::/10 udp dport { 53, 5353, 8555 } accept
+    ip6 saddr @home6 tcp dport { 22, 53, 80, 443, 445 } accept
+    ip6 saddr @home6 udp dport { 53, 5353, 8555 } accept
+  }
+  # Docker sends visitors to its apps through here, past the input rules above
+  chain forward {
+    type filter hook forward priority filter - 5; policy accept;
+    ct state established,related accept
+    iifname { "lo", "tailscale0", "docker0" } accept
+    # only the hub itself: an app reaching it would look like the laptop's own screen
+    iifname "br-*" iifname != "br-goto" oifname "br-goto" drop
+    # these three get the internet, not the home network. Uptime Kuma may also ping the router and check Speedtest
+    iifname "br-kuma" ip daddr @@ROUTER_IP@@ icmp type echo-request accept
+    iifname "br-kuma" ct original ip daddr @@LAN_IP@@ ct original proto-dst 8765 accept
+    iifname { "br-jellyfin", "br-speedtest", "br-kuma" } ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } drop
+    iifname { "br-jellyfin", "br-speedtest", "br-kuma" } ip6 daddr { fc00::/7, fe80::/10 } drop
+    iifname { "br-jellyfin", "br-speedtest", "br-kuma" } ip6 daddr @home6 drop
+    iifname "br-*" accept
+    oifname != "docker0" oifname != "br-*" accept
+    # from the home network only goto itself: the apps' own ports (3001, 8096, 8765) are not encrypted
+    ip saddr @@LAN_NET@@ meta l4proto tcp ct original proto-dst { 80, 443 } accept
+    drop
+  }
+}

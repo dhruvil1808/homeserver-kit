@@ -1,0 +1,246 @@
+#!/usr/bin/python3 -I
+"""Lets http://goto/system restart or shut down the server, toggle the host firewall,
+and set screen brightness and speaker volume. The laptop's own brightness/volume keys are handled here too.
+Listens on a private socket that only the goto (Caddy) container can reach."""
+import ctypes, glob, hashlib, hmac, http.server, json, os, re, select, socketserver, struct, subprocess, threading, time, unicodedata
+SOCK = "/run/home-system/api.sock"
+HOSTS = {"goto", "@@TS_HOST@@", "goto.internal", "@@LAN_IP@@", "@@NAME@@", "@@TS_IP@@"}
+def run(*a, t=15):
+    try: return subprocess.run(a, capture_output=True, text=True, timeout=t)
+    except Exception as e: return subprocess.CompletedProcess(a, 1, "", str(e))
+def fw_on(): return run("systemctl", "is-active", "homefw.service").stdout.strip() == "active"
+def uptime():
+    try: return int(float(open("/proc/uptime").read().split()[0]))
+    except Exception: return None
+def power(cmd):
+    time.sleep(2)  # let the HTTP reply reach the browser first
+    run("systemctl", cmd)
+
+# ---- brightness and volume ----
+BL = next(iter(sorted(glob.glob("/sys/class/backlight/*/"))), "/sys/class/backlight/none/"); SAVED = "/var/lib/home-system/volume.json"
+STEP = 5; DIMMEST = 5  # never let the screen go fully black
+lv = threading.RLock(); V = {"volume": 40, "muted": False, "ready": False}
+def clamp(n, lo): return max(lo, min(100, int(n)))
+def bright():
+    try: return round(int(open(BL + "brightness").read()) * 100 / int(open(BL + "max_brightness").read()))
+    except (OSError, ValueError): return None
+def set_bright(p):
+    with lv:
+        m = int(open(BL + "max_brightness").read())
+        with open(BL + "brightness", "w") as f: f.write(str(round(m * clamp(p, DIMMEST) / 100)))
+def apply_volume():
+    return run("amixer", "-M", "-q", "-c", "@@SOUND_CARD@@", "sset", "Master", f"{V['volume']}%", "mute" if V["muted"] else "unmute", t=5).returncode == 0
+def set_volume(v=None, muted=None):
+    with lv:
+        if v is not None: V["volume"] = clamp(v, 0); V["muted"] = False
+        if muted is not None: V["muted"] = bool(muted)
+        V["ready"] = apply_volume()
+        try:
+            with open(SAVED + ".new", "w") as f: json.dump({k: V[k] for k in ("volume", "muted")}, f)
+            os.replace(SAVED + ".new", SAVED)
+        except OSError as e: print("save volume:", e, flush=True)
+def restore_volume():
+    try: V.update({k: v for k, v in json.load(open(SAVED)).items() if k in ("volume", "muted")})
+    except (OSError, ValueError): pass
+    for _ in range(30):  # the sound card can appear a little after boot
+        with lv: V["ready"] = apply_volume()
+        if V["ready"]: return
+        time.sleep(1)
+def levels(): return {"brightness": bright(), "volume": V["volume"] if V["ready"] else None, "muted": V["muted"]}
+MUTE, DOWN, UP, DIM, LIGHT = 113, 114, 115, 224, 225; EV = struct.Struct("llHHi")
+def key(code):
+    if code == MUTE: set_volume(muted=not V["muted"])
+    elif code in (DOWN, UP): set_volume(V["volume"] + (STEP if code == UP else -STEP))
+    elif bright() is not None: set_bright(bright() + (STEP if code == LIGHT else -STEP))
+def has_keys(path):
+    v = 0
+    for w in open(f"/sys/class/input/{os.path.basename(path)}/device/capabilities/key").read().split(): v = v << 64 | int(w, 16)
+    return any(v >> c & 1 for c in (MUTE, DOWN, UP, DIM, LIGHT))
+def watch_keys():
+    devs = {}; last = {}; scanned = 0
+    while True:
+        try:
+            if time.monotonic() - scanned > 5:  # also picks up keyboards plugged in later
+                scanned = time.monotonic()
+                for p in set(glob.glob("/dev/input/event*")) - set(devs.values()):
+                    try:
+                        if has_keys(p): devs[os.open(p, os.O_RDONLY | os.O_NONBLOCK)] = p
+                    except OSError: pass
+            for fd in select.select(list(devs), [], [], 5)[0]:
+                try: data = os.read(fd, EV.size * 64)
+                except BlockingIOError: continue
+                except OSError: os.close(fd); devs.pop(fd); continue
+                for _, _, typ, code, val in EV.iter_unpack(data):
+                    if typ != 1 or code not in (MUTE, DOWN, UP, DIM, LIGHT) or not val or (code == MUTE and val == 2): continue
+                    now = time.monotonic(); who, when = last.get(code, (fd, 0))
+                    if who != fd and now - when < .3: continue  # one press is often reported by two devices
+                    last[code] = (fd, now); key(code)
+        except Exception as e: print("keys:", e, flush=True); time.sleep(2)
+# ---- screensaver and lock on the laptop's own screen (shown by /usr/local/share/home-button/lock.js), in minutes ----
+SCREEN = "/var/lib/home-system/screen.json"   # saver: 0 = never; lock: minutes after the screensaver starts, 0 = at once, -1 = never
+def screen():
+    try: d = json.load(open(SCREEN)); return {"saver": int(d["saver"]), "lock": int(d["lock"]), "dark": int(d.get("dark", 15))}
+    except (OSError, ValueError, KeyError, TypeError): return {"saver": 5, "lock": 5, "dark": 15}
+def set_screen(d):
+    s, l, k = d.get("saver"), d.get("lock"), d.get("dark", screen()["dark"])   # dark: minutes of screensaver before the display goes off, -1 = never
+    if type(k) is not int or not -1 <= k <= 240: return False
+    if type(s) is not int or type(l) is not int or not 0 <= s <= 240 or not -1 <= l <= 240: return False
+    with open(SCREEN + ".new", "w") as f: json.dump({"saver": s, "lock": l, "dark": k}, f)
+    os.replace(SCREEN + ".new", SCREEN); return True
+
+# ---- display off during the screensaver; any key, touch or mouse movement lights it again ----
+dk = threading.Lock()
+def lit(on):
+    with open(BL + "bl_power", "w") as f: f.write("0" if on else "4")
+def lid_closed(): return any("closed" in open(p).read() for p in glob.glob("/proc/acpi/button/lid/*/state"))
+def dark():
+    if not dk.acquire(blocking=False): return   # already off
+    fds = {}
+    def scan():
+        for p in set(glob.glob("/dev/input/event*")) - set(fds.values()):
+            try: fds[os.open(p, os.O_RDONLY | os.O_NONBLOCK)] = p
+            except OSError: pass
+    try:
+        scan()
+        if not fds or lid_closed(): return
+        lit(False)
+        while open(BL + "bl_power").read().strip() != "0":   # opening the lid lights it too
+            for fd in select.select(list(fds), [], [], 5)[0]:
+                try: data = os.read(fd, EV.size * 64)
+                except BlockingIOError: continue
+                except OSError: os.close(fd); fds.pop(fd); continue
+                if any(typ in (1, 2, 3) for _, _, typ, _, _ in EV.iter_unpack(data)): return
+            scan()
+    except Exception as e: print("display:", e, flush=True)
+    finally:
+        try:
+            if not lid_closed(): lit(True)
+        finally:
+            for fd in fds: os.close(fd)
+            dk.release()
+
+# ---- The password is for restart, shut down, firewall, VPN, screen settings and choosing photos. The PIN only unlocks the laptop's own screen.
+#      Changing it, or forgotten it? System page, Password: it asks for the server's own login password.
+#      Forgotten the PIN? sudo rm /var/lib/home-system/pin.json, then set a new one in the home page's screen settings ----
+PASS = "/var/lib/home-system/password.json"
+PIN = "/var/lib/home-system/pin.json"
+def slow(pin, salt): return hashlib.scrypt(unicodedata.normalize("NFC", pin).encode("utf-8", "replace"), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex()
+def rec_of(path):
+    try: return json.load(open(path))
+    except FileNotFoundError: return None
+def create(path, pin):
+    salt = os.urandom(16).hex()
+    try: fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)  # fails if one exists
+    except FileExistsError: return False
+    with os.fdopen(fd, "w") as f: json.dump({"salt": salt, "hash": slow(pin, salt)}, f)
+    return True
+OWNER = "@@OWNER@@"
+def login_ok(typed):
+    """Is this the password of the server's own account? Used only to change the System password."""
+    try: want = next(l.split(":")[1] for l in open("/etc/shadow") if l.startswith(OWNER + ":")).encode()
+    except (OSError, StopIteration): return False
+    if not want.startswith(b"$") or not isinstance(typed, str) or not typed: return False   # no password, or a locked account
+    crypt = ctypes.CDLL("libcrypt.so.1").crypt; crypt.restype = ctypes.c_char_p; crypt.argtypes = [ctypes.c_char_p] * 2
+    return hmac.compare_digest(crypt(typed.encode("utf-8", "replace"), want) or b"", want)
+class Guard:
+    """Lockout after wrong guesses: 5 per device or 20 in total, then 15 minutes. Guesses are checked one at a time."""
+    def __init__(self, what): self.what = what; self.l = threading.Lock(); self.bad = {}
+    def tries(self, who):
+        now = time.monotonic()
+        self.bad = {k: v for k, v in ((k, [t for t in v if now - t < 900]) for k, v in self.bad.items()) if v}
+        mine = self.bad.get(who, []); every = sorted(t for v in self.bad.values() for t in v)
+        waits = [v[-n] + 900 - now for v, n in ((mine, 5), (every, 20)) if len(v) >= n]
+        return max(waits, default=0)
+    def check(self, who, test):
+        """Returns (ok, error, status)."""
+        with self.l:
+            wait = self.tries(who)
+            if wait > 0: return False, f"Too many wrong {self.what}s. Try again in {int(wait // 60) + 1} min.", 429
+            if test(): self.bad.pop(who, None); return True, None, 200
+            self.bad.setdefault(who, []).append(time.monotonic()); time.sleep(.3)
+            return False, f"Wrong {self.what}", 401
+guard, pin_guard, login_guard = Guard("password"), Guard("PIN"), Guard("login password")   # apart, so wrong passwords from elsewhere never lock the laptop's screen
+def matches(rec, typed): return hmac.compare_digest(rec["hash"], slow(str(typed), rec["salt"]))
+def own_screen(h): return re.match(r"(127\.|172\.(1[6-9]|2\d|3[01])\.)", str(client(h)))   # the laptop's own browser arrives through Docker's network, other devices don't
+def client(h): return h.headers.get("X-Forwarded-For", "?").split(",")[-1].strip()  # set by Caddy, not by the visitor
+
+class H(http.server.BaseHTTPRequestHandler):
+    timeout = 20
+    def address_string(self): return "goto"
+    def log_message(self, *a): pass
+    def out(self, code, d):
+        b = json.dumps(d).encode(); self.send_response(code)
+        self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers()
+        if self.command != "HEAD": self.wfile.write(b)
+    def state(self): return {"firewall": "on" if fw_on() else "off", "uptime": uptime(), "pinSet": os.path.exists(PIN), "passwordSet": os.path.exists(PASS)}
+    def do_GET(self):
+        if self.path in ("/state", "/", "/health"): return self.out(200, self.state())
+        if self.path == "/levels": return self.out(200, levels())
+        if self.path == "/screen": return self.out(200, screen())
+        self.out(404, {"error": "Not found"})
+    do_HEAD = do_GET
+    def do_POST(self):
+        # Only our own page can send this: other sites can't set this header or use our host name.
+        if self.headers.get("X-Home") != "1" or self.headers.get("Host", "").split(":")[0].lower() not in HOSTS:
+            return self.out(403, {"error": "Not allowed"})
+        ln = min(int(self.headers.get("Content-Length", 0) or 0), 1000)
+        try: body = json.loads(self.rfile.read(ln)) if ln else {}
+        except Exception: body = {}
+        if not isinstance(body, dict): body = {}
+        if self.path == "/pin":
+            if not re.fullmatch(r"[0-9]{6,12}", str(body.get("pin", ""))): return self.out(400, {"error": "Use 6 to 12 digits"})
+            return self.out(200, {"ok": True}) if create(PIN, str(body["pin"])) else self.out(409, {"error": "A PIN is already set"})
+        if self.path == "/password":   # creating it takes the PIN, so nobody else at home can do it first; changing it takes the server's login password
+            new = body.get("password")
+            if not isinstance(new, str) or not 8 <= len(new) <= 64: return self.out(400, {"error": "Use 8 to 64 characters"})
+            if os.path.exists(PASS):
+                if "login" not in body: return self.out(409, {"error": "A password is already set"})
+                ok, err, code = login_guard.check(client(self), lambda: login_ok(body["login"]))
+                if not ok: return self.out(code, {"error": err})
+                tmp = PASS + ".new"
+                with login_guard.l:
+                    if os.path.exists(tmp): os.unlink(tmp)
+                    create(tmp, new); os.replace(tmp, PASS)   # home-cam signs every device out when this file changes
+                return self.out(200, {"ok": True})
+            rec = rec_of(PIN)
+            if rec:
+                ok, err, code = pin_guard.check(client(self), lambda: matches(rec, body.get("pin", "")))
+                if not ok: return self.out(code, {"error": err})
+            return self.out(200, {"ok": True}) if create(PASS, new) else self.out(409, {"error": "A password is already set"})
+        if self.path == "/check-pin":   # unlocking the laptop's screen
+            if not own_screen(self): return self.out(403, {"error": "Not allowed"})
+            rec = rec_of(PIN)
+            if not rec: return self.out(409, {"error": "Set a PIN first"})
+            ok, err, code = pin_guard.check(client(self), lambda: matches(rec, body.get("pin", "")))
+            return self.out(200, {"ok": True}) if ok else self.out(code, {"error": err})
+        if self.path in ("/reboot", "/poweroff", "/firewall", "/check-password", "/screen"):
+            rec = rec_of(PASS)
+            if not rec: return self.out(409, {"error": "Create a System password on the System page first"})
+            ok, err, code = guard.check(client(self), lambda: matches(rec, body.get("password", "")))
+            if not ok: return self.out(code, {"error": err})
+        if self.path == "/screen": return self.out(200, screen()) if set_screen(body) else self.out(400, {"error": "Bad request"})
+        if self.path == "/check-password": return self.out(200, {"ok": True})  # home-vpn and home-extras ask this
+        if self.path == "/reboot":
+            self.out(202, {"ok": True, "action": "reboot"}); threading.Thread(target=power, args=("reboot",), daemon=True).start(); return
+        if self.path == "/poweroff":
+            self.out(202, {"ok": True, "action": "poweroff"}); threading.Thread(target=power, args=("poweroff",), daemon=True).start(); return
+        if self.path == "/display":
+            if not own_screen(self): return self.out(403, {"error": "Not allowed"})
+            if body.get("off") is True: threading.Thread(target=dark, daemon=True).start()
+            return self.out(200, {"ok": True})
+        if self.path == "/levels":
+            try:
+                if body.get("brightness") is not None: set_bright(body["brightness"])
+                if body.get("volume") is not None or body.get("muted") is not None: set_volume(body.get("volume"), body.get("muted"))
+            except (TypeError, ValueError, OSError, AttributeError): return self.out(400, {"error": "Bad request"})
+            return self.out(200, levels())
+        if self.path == "/firewall":
+            run("systemctl", "start" if body.get("on") else "stop", "homefw.service"); return self.out(200, self.state())
+        self.out(404, {"error": "Not found"})
+class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
+if os.path.exists(SOCK): os.unlink(SOCK)
+try:
+    if not lid_closed(): lit(True)   # never stay dark after a restart of this service
+except OSError: pass
+threading.Thread(target=restore_volume, daemon=True).start(); threading.Thread(target=watch_keys, daemon=True).start()
+os.umask(0o177); Srv(SOCK, H).serve_forever()

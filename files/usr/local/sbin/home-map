@@ -1,0 +1,93 @@
+#!/usr/bin/python3 -I
+"""Checks the internet, main router and the Decos every 10 seconds for the network strip on goto/home.
+Devices are listed in /etc/home-map.json and found by hardware address, so it doesn't matter if their IP changes.
+Writes network.json (states and recent drops only, no addresses).
+Also finds the CCTV camera the same way and writes its current address to camera-ip, which go2rtc reads each time it
+connects (/opt/apps/go2rtc/camera.sh), and checks that the server's drives are present and writable."""
+import concurrent.futures as cf, glob, json, os, re, subprocess, time
+E = os.environ.get
+CONF = json.load(open(E("MAP_CONF", "/etc/home-map.json"))); OUT = E("MAP_OUT", "/run/home-map/network.json"); LOG = E("MAP_LOG", "/var/lib/home-map/events.json")
+GW, NET = CONF["router"], CONF["router"].rsplit(".", 1)[0] + "."; DECOS = CONF["decos"]
+CAM = CONF.get("camera"); DRIVES = CONF.get("drives", []); CAMOUT = os.path.dirname(OUT) + "/camera-ip"; FIND = DECOS + ([CAM] if CAM else [])
+def run(*a, t=10):
+    try: return subprocess.run(a, capture_output=True, text=True, timeout=t)
+    except Exception as e: return subprocess.CompletedProcess(a, 1, "", str(e))
+def ping(ip, n=2): return bool(ip) and run("ping", "-n", "-q", "-c", str(n), "-i", "0.3", "-W", "1", ip).returncode == 0
+def neighbours():
+    out = {}
+    for l in run("ip", "-4", "neigh", "show").stdout.splitlines():
+        m = re.match(r"(\S+) dev (\S+) lladdr (\S+)", l)
+        if m and m[1].startswith(NET): out[m[3].lower()] = m[1]
+    return out
+def answers(d, ip):
+    """For a device that ignores pings: the ping makes the system ask for its hardware address, and by the next round that has either worked or failed."""
+    if ping(ip, 1): return True
+    m = re.search(r"lladdr (\S+).* (REACHABLE|STALE|DELAY|PROBE)", run("ip", "-4", "neigh", "show", ip or "0.0.0.0").stdout)
+    return bool(m) and m[1].lower() == d["mac"]
+def link():
+    for d in glob.glob("/sys/class/net/*"):
+        n = os.path.basename(d)
+        if n.startswith(("en", "eth", "wl")) and re.search(r"\b" + re.escape(NET), run("ip", "-4", "-o", "addr", "show", n).stdout): return "Wi-Fi" if n.startswith("wl") else "Cable"
+def via(lk):
+    """Which Deco the server's own Wi-Fi is joined to. A Deco's Wi-Fi addresses share its middle digits and are a few above its own."""
+    if lk != "Wi-Fi": return None
+    for d in glob.glob("/sys/class/net/wl*"):
+        m = re.search(r"Connected to (\S+)", run("/usr/sbin/iw", "dev", os.path.basename(d), "link").stdout)
+        if m:
+            b = [int(x, 16) for x in m[1].split(":")]
+            for x in DECOS:
+                a = [int(y, 16) for y in x["mac"].split(":")]
+                if a[2:5] == b[2:5] and 0 <= b[5] - a[5] < 8: return x["id"]
+def wwid(p):
+    try: return open(p).read().strip()
+    except OSError: return None   # DVD drives have none
+def drive(d):
+    """Present in the machine, in use, and not switched to read-only by the system after an error."""
+    try:
+        if d["wwid"] and not any(wwid(f) == d["wwid"] for f in glob.glob("/sys/block/*/device/wwid") + glob.glob("/sys/block/*/wwid")): return False
+        for l in open("/proc/self/mountinfo"):
+            a, b = l.rstrip("\n").split(" - ", 1)
+            if a.split()[4] == d["mount"]: os.statvfs(d["mount"]); return "rw" in b.split(" ", 2)[2].split(",")
+    except OSError: pass
+    return False
+def note_camera(ip):
+    try: old = open(CAMOUT).read().strip()
+    except OSError: old = None
+    if ip and ip != old:
+        with open(CAMOUT + ".new", "w") as f: f.write(ip + "\n")
+        os.chmod(CAMOUT + ".new", 0o644); os.replace(CAMOUT + ".new", CAMOUT); print("Camera address is now", ip, flush=True)
+def item(x, st): return {"id": x["id"], "name": x["name"], **(st.get(x["id"]) or {})}
+def load():
+    try: return json.load(open(LOG))
+    except (OSError, ValueError): return {"state": {}, "events": []}
+def main():
+    db = load(); st = db["state"]; miss = {}; where = {}; swept = -1e9; pool = cf.ThreadPoolExecutor(32)
+    while True:
+        t0 = time.monotonic(); lk = link(); seen = neighbours()
+        for d in FIND: where[d["id"]] = seen.get(d["mac"], where.get(d["id"]))
+        jobs = {"router": pool.submit(ping, GW), "internet": pool.submit(lambda: ping("1.1.1.1") or ping("9.9.9.9"))}
+        for d in FIND: jobs[d["id"]] = pool.submit(answers, d, where[d["id"]]) if d.get("quiet") else pool.submit(ping, where[d["id"]])
+        ok = {k: j.result() for k, j in jobs.items()}; lk = lk and link()
+        if not lk: ok = {}   # with no connection of its own the server cannot judge the others
+        ok["server"] = bool(lk)
+        for d in DRIVES: ok[d["id"]] = drive(d)
+        if CAM and ok.get(CAM["id"]): note_camera(where[CAM["id"]])
+        if lk and not all(ok[d["id"]] for d in FIND) and time.monotonic() - swept > 60:   # look for a device whose address changed
+            list(pool.map(lambda i: ping(NET + str(i), 1), range(1, 255))); swept = time.monotonic()
+        now = int(time.time()); changed = False
+        for k, up in ok.items():
+            miss[k] = 0 if up else miss.get(k, 0) + 1
+            if not up and miss[k] < 2: continue   # one lost check is not a drop
+            if k not in st: st[k] = {"up": up, "since": now}; changed = True
+            elif st[k]["up"] != up:
+                if up: db["events"].insert(0, {"id": k, "from": st[k]["since"], "to": now})
+                st[k] = {"up": up, "since": now}; changed = True
+        if changed:
+            db["events"] = [e for e in db["events"] if now - e["to"] < 7 * 86400][:60]
+            with open(LOG + ".new", "w") as f: json.dump(db, f)
+            os.replace(LOG + ".new", LOG)
+        d = {"time": now, "link": lk, "via": via(lk), "internet": st.get("internet"), "router": st.get("router"), "decos": [{"id": x["id"], "name": x["name"], "kind": x.get("kind", "deco"), "short": x.get("short"), "note": x.get("note"), **(st.get(x["id"]) or {})} for x in DECOS], "camera": item(CAM, st) if CAM else None, "drives": [item(x, st) for x in DRIVES], "events": db["events"][:30]}
+        with open(OUT + ".new", "w") as f: json.dump(d, f)
+        os.chmod(OUT + ".new", 0o644); os.replace(OUT + ".new", OUT)
+        time.sleep(max(1, 10 - (time.monotonic() - t0)))
+main()

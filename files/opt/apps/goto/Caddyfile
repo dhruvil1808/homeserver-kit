@@ -1,0 +1,269 @@
+# Shortcuts: http://goto/<name>
+# To add an app: add a redir pair, an /up/ check, and a switch in site/index.html,
+# then run: sudo docker restart goto
+# Other devices are sent to the encrypted address. Plain http is only answered for the server itself
+# (its own screen, status checks and other apps), where nothing crosses the network.
+{
+	auto_https off
+	admin off
+	servers {
+		protocols h1 h2
+	}
+}
+(apps) {
+	# Apps below keep their own caching, or they would reload everything each time
+	@own not path /movies/* /photos/* /adblocker/* /speedtest/* /assets/* /upload/*
+	header @own Cache-Control "no-store"
+	redir / /home 302
+	@ads {
+		path_regexp (?i)^/(adblocker|adblock|ads|adguard)/?$
+		not path /adblocker/
+	}
+	redir @ads /adblocker/ 302
+	@movies {
+		path_regexp (?i)^/(movies|shows|jellyfin)/?$
+		not path /movies/
+	}
+	redir @movies /movies/ 302
+	@photos {
+		path_regexp (?i)^/photos/?$
+		not path /photos/
+	}
+	redir @photos /photos/ 302
+	@kuma path_regexp (?i)^/(kuma|status|uptime)/?$
+	redir @kuma /kuma/dashboard 302
+	@speed {
+		path_regexp (?i)^/(speed|speedtest)/?$
+		not path /speedtest/
+	}
+	redir @speed /speedtest/ 302
+	@tailscale path_regexp (?i)^/tailscale/?$
+	redir @tailscale https://login.tailscale.com/admin/machines 302
+	@router path_regexp (?i)^/router/?$
+	redir @router @@ROUTER_URL@@/ 302
+
+	# Apps shown under their goto address
+	redir /login.html /adblocker/login.html 302
+	handle_path /movies/* {
+		reverse_proxy @@LAN_IP@@:8096 {
+			header_down Location "^(?:https?://[^/]+)?/(.*)$" "/movies/$1"
+			header_up -Cookie
+		}
+	}
+	handle_path /photos/* {
+		reverse_proxy @@LAN_IP@@:8096 {
+			header_down Location "^(?:https?://[^/]+)?/(.*)$" "/photos/$1"
+			header_up -Cookie
+		}
+	}
+	handle_path /adblocker/* {
+		reverse_proxy @@LAN_IP@@:3000 {
+			header_down Location "^(?:https?://[^/]+)?/(.*)$" "/adblocker/$1"
+			header_down Set-Cookie "(?i)Path=/" "Path=/adblocker/"
+		}
+	}
+	# Its nginx config (site-confs/default.conf) adds /speedtest to links when it sees this header
+	handle_path /speedtest/* {
+		reverse_proxy @@LAN_IP@@:8765 {
+			header_up X-Goto-App speedtest
+			header_down Location "^/(admin|login|getting-started)" "/speedtest/$1"
+		}
+	}
+
+	# Uptime Kuma has no sub-address setting. kuma.html is its own page plus a <base> line,
+	# which moves its pages under /kuma/. Its files and live connection stay at the top level.
+	handle /_kuma {
+		rewrite * /dashboard
+		reverse_proxy @@LAN_IP@@:3001
+	}
+	handle /kuma/* {
+		root * /srv
+		rewrite * /kuma.html
+		templates
+		file_server
+	}
+	@kumafiles path /assets/* /socket.io/* /upload/* /icon.svg /apple-touch-icon.png /manifest.json /api/entry-page /api/push/* /api/badge/* /api/status-page/*
+	handle @kumafiles {
+		reverse_proxy @@LAN_IP@@:3001
+	}
+	@kumapages path /dashboard /dashboard/* /status/* /manage-status-page /page-not-found
+	redir @kumapages /kuma{uri} 302
+
+	# Status lamps on the home page
+	handle /up/ads {
+		rewrite * /login.html
+		reverse_proxy @@LAN_IP@@:3000
+	}
+	handle /up/movies {
+		rewrite * /health
+		reverse_proxy @@LAN_IP@@:8096
+	}
+	handle /up/photos {
+		rewrite * /health
+		reverse_proxy @@LAN_IP@@:8096
+	}
+	handle /up/kuma {
+		rewrite * /dashboard
+		reverse_proxy @@LAN_IP@@:3001
+	}
+	handle /up/speed {
+		rewrite * /api/healthcheck
+		reverse_proxy @@LAN_IP@@:8765
+	}
+	# Answers only while the server is connected to Tailscale
+	handle /up/tailscale {
+		rewrite * /login.html
+		reverse_proxy @@TS_IP@@:3000
+	}
+	handle /up/vpn {
+		rewrite * /health
+		reverse_proxy unix//run/home-vpn/api.sock
+	}
+	@screen {
+		path /api/screen
+		remote_ip 172.16.0.0/12 127.0.0.1
+	}
+	handle @screen {
+		reverse_proxy unix//run/home-vpn/api.sock
+	}
+	handle /api/screen {
+		respond 403
+	}
+	handle /api/vpn {
+		reverse_proxy unix//run/home-vpn/api.sock
+	}
+	@cameras path_regexp (?i)^/cameras/?$
+	handle @cameras {
+		root * /srv
+		rewrite * /cameras.html
+		file_server
+	}
+	handle_path /api/cam/* {
+		reverse_proxy unix//run/home-cam/api.sock
+	}
+	handle /up/cameras {
+		rewrite * /state
+		reverse_proxy unix//run/home-cam/api.sock
+	}
+	# Live picture only. The rest of the camera program (settings, adding sources) stays out of reach,
+	# and the source is fixed here because the program would accept commands in place of a camera name.
+	handle_path /cam/* {
+		forward_auth unix//run/home-cam/api.sock {
+			uri /check
+		}
+		@player {
+			method GET HEAD
+			path /stream.html /video-stream.js /video-rtc.js
+		}
+		handle @player {
+			rewrite * {path}
+			reverse_proxy @@LAN_IP@@:1984 {
+				header_up Authorization "Basic {file./run/camera-secrets/basic}"
+			}
+		}
+		handle /api/ws {
+			rewrite * /api/ws?src=camera
+			reverse_proxy @@LAN_IP@@:1984 {
+				header_up Authorization "Basic {file./run/camera-secrets/basic}"
+			}
+		}
+		handle {
+			respond 404
+		}
+	}
+	# Screensaver photos, weather and family board (home-extras)
+	# Network map (home-map)
+	@network path_regexp (?i)^/network/?$
+	handle @network {
+		root * /srv
+		rewrite * /network.html
+		file_server
+	}
+	handle /api/network {
+		root * /run/home-map
+		rewrite * /network.json
+		header Cache-Control no-store
+		file_server
+	}
+	handle_path /api/extras/* {
+		reverse_proxy unix//run/home-extras/api.sock
+	}
+	@board path_regexp (?i)^/board/?$
+	handle @board {
+		root * /srv
+		rewrite * /board.html
+		file_server
+	}
+	@frame path_regexp (?i)^/frame/?$
+	handle @frame {
+		root * /srv
+		rewrite * /frame.html
+		file_server
+	}
+	@vpn path_regexp (?i)^/(vpn|proton)/?$
+	handle @vpn {
+		root * /srv
+		rewrite * /vpn.html
+		file_server
+	}
+	handle /up/router {
+		rewrite * /
+#@if ROUTER_HTTPS
+		reverse_proxy https://@@ROUTER_IP@@ {
+			transport http {
+				tls_insecure_skip_verify
+			}
+		}
+#@end
+#@if !ROUTER_HTTPS
+		reverse_proxy http://@@ROUTER_IP@@
+#@end
+	}
+	handle_path /api/system/* {
+		reverse_proxy unix//run/home-system/api.sock
+	}
+	handle /up/system {
+		rewrite * /state
+		reverse_proxy unix//run/home-system/api.sock
+	}
+	@terminal path_regexp (?i)^/(terminal|ssh)/?$
+	handle @terminal {
+		root * /srv
+		rewrite * /terminal.html
+		file_server
+	}
+	@system path_regexp (?i)^/(system|power)/?$
+	handle @system {
+		root * /srv
+		rewrite * /system.html
+		file_server
+	}
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
+https://@@TS_HOST@@ {
+	tls /certs/cert.pem /certs/key.pem
+	header >Set-Cookie "^(.*)$" "$1; Secure"
+	import apps
+}
+:80 {
+	@outside not remote_ip 172.16.0.0/12 127.0.0.1
+	handle @outside {
+		header Cache-Control "no-store"
+		@home path / /home /home/
+		handle @home {
+			root * /srv
+			rewrite * /move.html
+			file_server
+		}
+		handle {
+			redir https://@@TS_HOST@@{uri} 302
+		}
+	}
+	handle {
+		import apps
+	}
+}

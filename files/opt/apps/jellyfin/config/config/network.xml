@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<NetworkConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <EnableHttps>false</EnableHttps>
+  <InternalHttpPort>8096</InternalHttpPort>
+  <PublicHttpPort>8096</PublicHttpPort>
+  <AutoDiscovery>true</AutoDiscovery>
+  <EnableUPnP>false</EnableUPnP>
+  <EnableIPv4>true</EnableIPv4>
+  <EnableIPv6>false</EnableIPv6>
+  <EnableRemoteAccess>false</EnableRemoteAccess>
+  <LocalNetworkSubnets><string>@@LAN_NET@@</string><string>172.16.0.0/12</string><string>100.64.0.0/10</string></LocalNetworkSubnets>
+</NetworkConfiguration>

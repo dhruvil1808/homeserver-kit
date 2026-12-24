@@ -1,0 +1,6 @@
+[Unit]
+Description=Update the readings on the home page
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/home-readings
+Nice=10

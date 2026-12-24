@@ -1,0 +1,30 @@
+# Troubleshooting
+
+Start with `sudo ./install.sh status` and `sudo ./install.sh check`. For faults over time: `sudo home-diag report 24`.
+
+| Problem | Likely cause and fix |
+|---|---|
+| **No websites load at home** | The server or ad blocker is off. Set the router's DNS to `1.1.1.1` for now. Then: `systemctl status AdGuardHome` |
+| **`http://goto` doesn't open** | The device doesn't use the server's DNS. Reconnect it to Wi-Fi, and turn off "Private DNS" or iCloud Private Relay to test |
+| **Certificate warning** | You opened an IP address. Use `http://goto` or the Tailscale name |
+| **Can't connect with SSH** | Wait 3 minutes: a firewall that wasn't confirmed turns off. Otherwise use the server's own keyboard |
+| **`tailscale` keeps asking for HTTPS** | Admin console, DNS: turn on MagicDNS and HTTPS Certificates |
+| **An exit node isn't offered** | Approve it in the admin console. If you use the access rules, check the tag and the person's group |
+| **Camera not found** | Check `CAMERA_MAC` and that the camera is on: `cat /run/home-map/camera-ip` |
+| **Camera found, no picture** | Wrong user, password or path: `sudo docker logs go2rtc`, then `sudo camera-secrets set` |
+| **Security chip can't unlock** | Normal after a firmware or Secure Boot change. Camera: `sudo camera-secrets set`. Drive: `sudo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 /dev/PARTITION`, with your recovery key |
+| **Docker download fails** | `/var/log/homeserver-kit-docker.log`. Often a full drive or a moment without internet. Run the step again |
+| **Port 53 is in use** | Another DNS program runs: `sudo ss -lunp 'sport = :53'` |
+| **The screen stays black** | `journalctl -u home-display -b`. Go back to text with `sudo home-screen off` |
+
+## Undo one part
+| Part | Command |
+|---|---|
+| Firewall | `sudo systemctl disable --now homefw homefw-ipv6.timer` |
+| Home page on the screen | `sudo systemctl disable --now home-lid home-display` |
+| Cable with Wi-Fi backup | `sudo systemctl disable --now home-net`, then restart |
+| SSH with keys only | `sudo rm /etc/ssh/sshd_config.d/10-keys-only.conf && sudo systemctl reload ssh` |
+| An app | `cd /opt/apps/APP && sudo docker compose down` |
+
+## Remove everything
+**First set your router's DNS back to automatic.** Then `sudo tools/uninstall.sh`. It stops and removes the kit's programs. It leaves your media, backups, Docker, Tailscale and `/opt/apps`, and tells you how to delete those.

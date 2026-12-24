@@ -1,0 +1,15 @@
+#!/bin/sh
+# Lid closed: stop the display and switch the backlight off. Lid open: bring both back.
+was=
+while :; do   # a computer without a lid counts as open
+  now=$(awk '{print $2}' /proc/acpi/button/lid/*/state 2>/dev/null | head -1)
+  now=${now:-open}
+  if [ "$now" != "$was" ]; then
+    case "$now" in
+      closed) systemctl stop home-display; for b in /sys/class/backlight/*/bl_power; do [ -e "$b" ] && echo 4 > "$b"; done;;
+      *) for b in /sys/class/backlight/*/bl_power; do [ -e "$b" ] && echo 0 > "$b"; done; systemctl start --no-block home-display;;
+    esac
+    was=$now
+  fi
+  sleep 2
+done

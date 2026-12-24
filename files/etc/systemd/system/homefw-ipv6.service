@@ -1,0 +1,9 @@
+[Unit]
+Description=Keep the firewall on the home's current IPv6 range
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/homefw-ipv6
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes

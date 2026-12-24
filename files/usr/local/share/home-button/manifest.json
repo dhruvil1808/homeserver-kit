@@ -1,0 +1,1 @@
+{"manifest_version": 3, "name": "Home button", "version": "1.2", "content_scripts": [{"matches": ["http://@@LAN_IP@@/*", "http://goto/*", "http://goto.internal/*"], "js": ["home.js", "keyboard.js"], "run_at": "document_end"}, {"matches": ["http://@@LAN_IP@@/*", "http://goto/*", "http://goto.internal/*"], "js": ["lock.js"], "run_at": "document_start"}], "permissions": ["storage"]}

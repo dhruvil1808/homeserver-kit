@@ -1,0 +1,71 @@
+#!/usr/bin/python3 -I
+"""Lets http://goto/vpn switch the Proton country. Listens on a private socket that only the goto container can reach."""
+import http.client, http.server, json, os, re, socket, socketserver, subprocess, threading, time
+B = "/opt/apps/proton"; SOCK = "/run/home-vpn/api.sock"; HOSTS = {"goto", "@@TS_HOST@@", "goto.internal", "@@LAN_IP@@", "@@NAME@@", "@@TS_IP@@"}
+lock = threading.Lock(); S = {"switching": None, "error": None, "seen": None, "at": 0}
+def run(*a, t=15):
+    try: return subprocess.run(a, capture_output=True, text=True, timeout=t)
+    except subprocess.TimeoutExpired: return subprocess.CompletedProcess(a, 1, "", "timeout")
+def countries(): return sorted(f[:-5] for f in os.listdir(B + "/countries") if re.fullmatch(r"[a-z0-9-]+\.conf", f))
+def current():
+    try: return open(B + "/active-country").read().strip()
+    except OSError: return None
+def look():
+    m = re.search(r"(?m)^loc=(\w\w)", run("docker", "exec", "proton-vpn", "wget", "-qO-", "-T", "5", "https://www.cloudflare.com/cdn-cgi/trace").stdout)
+    S["seen"] = m and m[1]; S["at"] = time.time(); return S["seen"]
+def joined(): return '"BackendState": "Running"' in run("docker", "exec", "proton-tailscale", "tailscale", "status", "--json").stdout
+def stopped(): return run("docker", "inspect", "-f", "{{.State.Running}}", "proton-vpn", "proton-tailscale").stdout.split() == ["false", "false"]
+def switch(c):
+    try:
+        old = current()
+        for want in (c, old):
+            run("/usr/local/sbin/proton-use", want, t=90)
+            if want == "off":
+                if not stopped(): continue
+                S["seen"] = None; S["error"] = None if c == "off" else f"{c} did not connect"; return
+            for _ in range(15):
+                if look() and joined(): break
+                time.sleep(2)
+            else: continue
+            S["error"] = None if want == c else f"{c} did not connect"; return
+        S["error"] = "Proton did not turn off" if c == "off" else "Proton did not connect"
+    except Exception as e: S["error"] = "Switching failed"; print("switch:", e, flush=True)
+    finally:
+        S["switching"] = None; lock.release()
+def password_ok(pw, who):
+    """The System password is kept and checked by home-system, so both share one lockout. No answer means no."""
+    try:
+        c = http.client.HTTPConnection("goto", timeout=20); c.sock = socket.socket(socket.AF_UNIX); c.sock.settimeout(20); c.sock.connect("/run/home-system/api.sock")
+        c.request("POST", "/check-password", json.dumps({"password": str(pw)[:64]}), {"X-Home": "1", "X-Forwarded-For": who})
+        r = c.getresponse(); d = json.loads(r.read()); return r.status == 200 and d.get("ok") is True, r.status, d.get("error")
+    except Exception as e: print("password check:", e, flush=True); return False, 503, "The password can't be checked right now"
+class H(http.server.BaseHTTPRequestHandler):
+    timeout = 20
+    def address_string(self): return "goto"
+    def log_message(self, *a): pass
+    def out(self, code, d):
+        b = json.dumps(d).encode(); self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers()
+        if self.command != "HEAD": self.wfile.write(b)
+    def state(self):
+        off = current() == "off"
+        if off and not S["switching"]: S["seen"] = None; S["at"] = 0
+        elif not S["switching"] and time.time() - S["at"] > 45: look()
+        return {"off": off, "current": current(), "countries": countries(), "switching": S["switching"], "connected": bool(S["seen"]) and not S["switching"], "location": S["seen"], "error": S["error"]}
+    def do_GET(self):
+        d = self.state(); self.out(200 if self.path != "/health" or d["connected"] or d["switching"] or d["off"] else 503, d)
+    do_HEAD = do_GET
+    def do_POST(self):
+        # Only our own page can send this: other sites can't set this header or use our host name.
+        if self.headers.get("X-Home") != "1" or self.headers.get("Host", "").split(":")[0].lower() not in HOSTS: return self.out(403, {"error": "Not allowed"})
+        if self.path == "/api/screen":  # Caddy only passes this on from the laptop itself
+            self.out(202, {"screen": "text"}); run("systemctl", "stop", "--no-block", "home-display"); return
+        try: body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1000))); c = body["country"]; pw = body.get("password", "")
+        except Exception: return self.out(400, {"error": "Bad request"})
+        if c != "off" and c not in countries(): return self.out(400, {"error": "Unknown country"})
+        ok, code, why = password_ok(pw, self.headers.get("X-Forwarded-For", "?").split(",")[-1].strip())
+        if not ok: return self.out(code if code >= 400 else 503, {"error": why or "Wrong password"})
+        if not lock.acquire(blocking=False): return self.out(409, {"error": "Already switching"})
+        S.update(switching=c, error=None); threading.Thread(target=switch, args=(c,), daemon=True).start(); self.out(202, {"switching": c})
+class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
+if os.path.exists(SOCK): os.unlink(SOCK)
+os.umask(0o177); Srv(SOCK, H).serve_forever()

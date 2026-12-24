@@ -1,0 +1,17 @@
+[Unit]
+Description=Country switch for the home VPN page
+Before=docker.service
+[Service]
+ExecStart=/usr/local/sbin/home-vpn
+RuntimeDirectory=home-vpn
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/apps/proton
+ProtectHome=yes
+PrivateTmp=yes
+[Install]
+WantedBy=multi-user.target

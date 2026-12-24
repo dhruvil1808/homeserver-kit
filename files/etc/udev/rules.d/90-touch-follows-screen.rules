@@ -1,0 +1,2 @@
+# home-touch writes how far the touch readings must turn
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_PATH}=="@@TOUCH_PATH@@", TEST=="/run/home-touch.env", IMPORT{file}="/run/home-touch.env"

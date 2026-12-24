@@ -1,0 +1,7 @@
+#!/bin/sh
+# Shows http://goto/home full screen on the computer's own screen.
+for c in /dev/dri/card*; do n=${c##*/}; for s in /sys/class/drm/$n-*/status; do grep -qx connected "$s" 2>/dev/null && { export WLR_DRM_DEVICES="$c"; break 2; }; done; done
+for i in $(seq 1 60); do curl -s -m 2 -o /dev/null http://127.0.0.1/home && break; sleep 1; done
+# without a real graphics card (a virtual machine), draw with the processor instead. Slower, but it works
+case $(sed -n 's/^DRIVER=//p' "/sys/class/drm/${WLR_DRM_DEVICES##*/}/device/uevent" 2>/dev/null) in vmwgfx|virtio-pci|virtio_gpu|bochs-drm|simple-framebuffer) export WLR_RENDERER=pixman;; esac
+exec cage -s -- /bin/sh -c '/usr/local/bin/home-rotate & exec "$@"' sh chromium --ozone-platform=wayland --kiosk --no-first-run --noerrdialogs --password-store=basic --disable-session-crashed-bubble --disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,DisableLoadExtensionCommandLineSwitch --load-extension=/usr/local/share/home-button --overscroll-history-navigation=1 --host-resolver-rules="MAP goto 127.0.0.1" "http://goto/start.html"

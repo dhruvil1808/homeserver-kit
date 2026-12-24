@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="apple-touch-icon" href="/icon2.png"><link rel="icon" href="/icon2.png"><meta name="theme-color" content="#080c13"><link rel="stylesheet" href="/console.css">
+<title>Family board</title><style>
+body{height:100svh;overflow:hidden;gap:clamp(.6rem,1.6vh,1.2rem);padding:clamp(.8rem,2vw,2rem)}main{gap:clamp(.6rem,1.6vh,1rem)}
+#list{flex:1;min-height:0;display:grid;gap:.6rem;align-content:start;overflow:hidden}
+.it{height:4.9rem;display:flex;align-items:center;gap:.8rem;padding:0 .5rem 0 1rem;border-radius:1rem;background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--c)}
+.it div{flex:1;min-width:0}.it b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-weight:600;font-size:1.05rem;line-height:1.2;overflow-wrap:anywhere}
+.it span{color:var(--muted);font-size:.88rem}.it.now span{color:var(--amber);font-weight:700}
+.it button{flex:none;width:2.75rem;height:2.75rem;border:0;border-radius:50%;background:none;color:var(--muted);font-size:1.5rem;cursor:pointer}.it button:hover{background:#ffffff14;color:var(--text)}
+#empty{margin:auto;color:var(--muted);text-align:center;max-width:32ch}
+#pager{display:flex;justify-content:center;align-items:center;gap:1rem;color:var(--muted);font-weight:600}
+[hidden]{display:none!important}
+.b{min-height:2.75rem;padding:0 1.2em;border-radius:.8rem;border:1px solid var(--line2);background:#ffffff0a;color:var(--text);font:inherit;font-weight:700;cursor:pointer}.b:disabled{opacity:.35}
+form{flex:none;padding:.9rem;border-radius:1.1rem;background:var(--surface);border:1px solid var(--line);display:flex;flex-wrap:wrap;gap:.6rem;align-items:center}
+.kinds{display:flex;gap:.4rem}.kinds label{position:relative}.kinds input{position:absolute;opacity:0}.kinds span{display:grid;place-items:center;min-height:2.75rem;padding:0 1em;border-radius:.8rem;border:1px solid var(--line2);font-weight:600;cursor:pointer}
+.kinds input:checked+span{background:#5fa0ff2e;border-color:var(--azure)}.kinds input:focus-visible+span{outline:2px solid var(--azure);outline-offset:2px}
+form input:not([type=radio]){min-height:2.75rem;min-width:0;padding:0 .8rem;border:1px solid var(--line2);border-radius:.8rem;background:#0b1320;color:var(--text);font:inherit;font-size:max(1rem,16px);color-scheme:dark}
+#text{flex:1 1 14rem}#add{background:var(--azure);color:#071019;border:0}
+#msg{flex-basis:100%;margin:0;min-height:1.3em;color:var(--muted);font-size:.9rem}#msg.bad{color:var(--coral)}#msg button{border:0;background:none;color:var(--azure);font:inherit;font-weight:700;cursor:pointer;text-decoration:underline}
+@media(max-width:46rem){.kinds{flex-basis:100%}.kinds label{flex:1}#text{flex-basis:100%}#date,#time{flex:1}#add{flex:1}}
+</style></head><body><div id="bgfx"></div><header class="topbar">
+<a class="home" href="/home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Home</a>
+<h1 class="pagetitle">Family board</h1></header>
+<main><section id="list" aria-label="On the board"></section>
+<div id="pager" hidden><button class="b" id="prev" type="button">Back</button><span id="pos"></span><button class="b" id="next" type="button">More</button></div>
+<form id="f"><div class="kinds" role="radiogroup" aria-label="Kind"><label><input type="radio" name="k" value="note" checked><span>Note</span></label><label><input type="radio" name="k" value="reminder"><span>Reminder</span></label><label><input type="radio" name="k" value="birthday"><span>Birthday</span></label></div>
+<input id="text" maxlength="70" autocomplete="off" aria-label="Text" placeholder="Write a note"><input id="date" type="date" aria-label="Date" hidden><input id="time" type="time" aria-label="Time (optional)" hidden><button class="b" id="add">Add</button><p id="msg" role="status"></p></form></main>
+<script>
+const $=i=>document.getElementById(i),C={note:'var(--azure)',reminder:'var(--amber)',birthday:'var(--violet)'};let items=null,page=0,undo=null;
+const kind=()=>document.querySelector('[name=k]:checked').value;
+function label(b){if(b.days==null)return 'Note';const d=new Date(b.next+'T00:00'),day=b.days===0?'Today':b.days===1?'Tomorrow':d.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short',...(d.getFullYear()!==new Date().getFullYear()?{year:'numeric'}:{})});
+ return (b.type==='birthday'?'Birthday \u00b7 ':b.days<0?'Overdue \u00b7 ':'')+day+(b.time?', '+b.time:'')}
+function draw(){const l=$('list');if(!items){l.innerHTML='<p id="empty">Can\u2019t reach the server</p>';$('pager').hidden=true;return}
+ const rem=parseFloat(getComputedStyle(document.documentElement).fontSize),cols=Math.max(1,Math.floor(l.clientWidth/(21*rem)));l.style.gridTemplateColumns=`repeat(${cols},minmax(0,1fr))`;
+ const fit=()=>Math.max(1,Math.floor((l.clientHeight+.6*rem)/(5.5*rem)))*cols;$('pager').hidden=true;let n=fit();if(items.length>n){$('pager').hidden=false;n=fit()}
+ const pages=Math.max(1,Math.ceil(items.length/n));page=Math.min(page,pages-1);$('pos').textContent=`${page+1} of ${pages}`;$('prev').disabled=!page;$('next').disabled=page>=pages-1;
+ l.replaceChildren(...items.slice(page*n,page*n+n).map(b=>{const e=document.createElement('div');e.className='it'+(b.days!=null&&b.days<=0?' now':'');e.style.setProperty('--c',C[b.type]);e.innerHTML='<div><b></b><span></span></div><button type="button">\u00d7</button>';e.querySelector('b').textContent=b.text;e.querySelector('span').textContent=label(b);const x=e.querySelector('button');x.setAttribute('aria-label','Delete '+b.text);x.onclick=()=>del(b);return e}));
+ if(!items.length)l.innerHTML='<p id="empty">Nothing here yet. Add a note, a reminder or a birthday below.</p>'}
+function say(t,bad){$('msg').className=bad?'bad':'';$('msg').textContent=t}
+async function post(p,d){const r=await fetch('/api/extras/board/'+p,{method:'POST',headers:{'X-Home':'1','Content-Type':'application/json'},body:JSON.stringify(d)}),j=await r.json();if(!r.ok)throw Error(j.error);items=j.items;draw()}
+const oops=e=>say(e instanceof TypeError||e instanceof SyntaxError?'Can\u2019t reach the server':e.message,true);
+async function del(b){try{await post('delete',{id:b.id});say('Deleted. ');const u=document.createElement('button');u.type='button';u.textContent='Undo';u.onclick=()=>post('add',b).then(()=>say('Put back'),oops);$('msg').append(u)}catch(e){oops(e)}}
+$('f').onsubmit=async e=>{e.preventDefault();$('add').disabled=true;try{await post('add',{type:kind(),text:$('text').value,date:$('date').value,time:$('time').value});$('text').value=$('date').value=$('time').value='';say('Added')}catch(x){oops(x)}$('add').disabled=false};
+document.querySelectorAll('[name=k]').forEach(r=>r.onchange=()=>{const k=kind();$('date').hidden=k==='note';$('time').hidden=k!=='reminder';$('text').placeholder={note:'Write a note',reminder:'What to remember',birthday:'Whose birthday'}[k];say('');draw()});
+$('prev').onclick=()=>{page--;draw()};$('next').onclick=()=>{page++;draw()};
+async function load(){try{const r=await fetch('/api/extras/board',{cache:'no-store',signal:AbortSignal.timeout(8000)});if(!r.ok)throw 0;items=(await r.json()).items}catch{items=null}draw()}
+load();setInterval(()=>document.hidden||load(),60000);document.addEventListener('visibilitychange',()=>document.hidden||load());addEventListener('resize',draw);
+</script></body></html>

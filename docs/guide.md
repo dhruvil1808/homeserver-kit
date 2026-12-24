@@ -1,0 +1,120 @@
+# The guide
+
+Follow the parts in order. Commands go in the server's terminal.
+
+## 1. Install Debian
+1. On another computer, download the small installer ("netinst") from [debian.org](https://www.debian.org/distrib/netinst) and write it to a USB stick, for example with balenaEtcher.
+2. Start the server's computer from the stick. **Everything on the drive you choose will be erased.** If there is a second drive with files on it, unplug it until Debian is installed.
+3. In the installer:
+   - Leave the **root password empty**. Your own account then gets administrator rights.
+   - For drives, "Guided, use entire disk" is fine. To protect the system drive too, choose "with encrypted LVM". You then type a password at every start, so the server can't restart by itself.
+   - At "Software selection", choose only **SSH server** and **standard system utilities**. No desktop.
+   - If you want the cable with Wi-Fi backup, install **over Wi-Fi**, so Debian saves the Wi-Fi settings.
+4. In your router, find the server and **reserve its address** (often called "DHCP reservation" or "static lease"). Restart the server.
+
+Your home network must not use addresses from 172.16 to 172.31, because Docker does. Most homes use 192.168, which is fine.
+
+## 2. Copy the kit
+On your own computer, make an SSH key if you have none (`ssh-keygen`), then give it to the server:
+
+```
+ssh-copy-id YOU@SERVER_ADDRESS
+ssh YOU@SERVER_ADDRESS
+```
+
+On the server:
+
+```
+sudo apt install -y git python3
+git clone THE_ADDRESS_OF_THIS_PROJECT homeserver-kit
+cd homeserver-kit
+```
+
+Using an AI agent? Start it here and say: *"Read AGENTS.md and set up this server."*
+
+## 3. Answer the questions
+`./setup.sh` asks about your home and suggests answers. Run it again whenever something changes, then run the steps it affects.
+
+- **Hardware addresses** of Wi-Fi units or the camera look like `aa:bb:cc:dd:ee:ff`. Your router's device list shows them.
+- **Camera path:** the default suits Hikvision. For other makes, search for the model name and "RTSP URL". Give the camera a separate user for the server that may only watch, with its own password.
+
+## 4. Install
+```
+sudo ./install.sh status
+sudo ./install.sh next
+```
+
+Repeat `next` until it says everything is done. It stops when it needs you. What to expect:
+
+| Step | What you do |
+|---|---|
+| `data-drive` | Choose **keep** for a drive with files, or **erase** for an empty, encrypted one. Write the recovery key on paper |
+| `tailscale` | Open the link and sign in. Then follow [tailscale.md](tailscale.md) |
+| `passwords` | Choose the passwords. Use a different one for each |
+| `vpn` | Download a WireGuard file per country from your VPN provider and save it as `/opt/apps/proton/countries/japan.conf` |
+| `firewall` | Within 3 minutes, open a **new** connection and run `sudo ./install.sh keep-firewall`. Otherwise it turns itself off, so you can't lock yourself out |
+| `failover` | Be at the computer, because the connection drops for a moment |
+
+**If `failover` says Wi-Fi is not set up,** add this to `/etc/network/interfaces` with your own values, then `sudo chmod 600 /etc/network/interfaces`:
+
+```
+allow-hotplug WIFI_CARD
+iface WIFI_CARD inet dhcp
+	wpa-ssid YOUR_WIFI_NAME
+	wpa-psk YOUR_WIFI_PASSWORD
+```
+
+`ip -br link` shows the Wi-Fi card's name; it starts with `wl`.
+
+## 5. Accounts and your router
+Open `https://` followed by the server's Tailscale name. `sudo tailscale status` shows it.
+
+**Jellyfin** (`/movies/`): create your account and add libraries:
+
+| Library | Folder |
+|---|---|
+| Movies | `/media/movies` |
+| Shows | `/media/shows` |
+| Home videos and photos | `/media/photos` |
+| Music | `/media/music` |
+
+Leave "Allow remote connections" **off**. Tailscale still works, because it counts as home.
+
+**Uptime Kuma** (`/kuma/`): create the account, then add these monitors:
+
+| Name | Type | Address |
+|---|---|---|
+| Internet | Ping | `1.1.1.1` |
+| Router | Ping | your router's address |
+| Ad blocker | HTTP | `http://SERVER_ADDRESS:3000` |
+| Speedtest | HTTP | `http://SERVER_ADDRESS:8765` |
+| Backups | Push, every 93600 seconds | copy its Push URL for the last step |
+
+For alerts on your phone, install the **ntfy** app and add an ntfy notification with a long, random topic name.
+
+**Your router:** set the DNS server for your home (in the DHCP or LAN settings) to the server's address. Remove other DNS servers, or devices will sometimes skip the ad blocker. Reconnect your devices.
+
+> **If the server is ever off and websites don't load,** set the router's DNS back to automatic or `1.1.1.1`.
+
+Then finish with `sudo ./install.sh run accounts`.
+
+## 6. Check
+```
+sudo ./install.sh check
+```
+
+It should end with "Everything works". Restart once while you are at home, wait 3 minutes and check again. Then open `http://goto` on your phone.
+
+Optional, so nobody at the keyboard can change how the computer starts: `sudo install -m 755 files/usr/local/sbin/lock-startup-menu /usr/local/sbin/ && sudo lock-startup-menu`
+
+## Everyday use
+| To | Do |
+|---|---|
+| Add films or photos | Connect to `smb://SERVER_ADDRESS` (Mac) or `\\SERVER_ADDRESS` (Windows), then open Home |
+| Change a setting | `./setup.sh`, then run the affected step again |
+| Change the System password | System page, Password. It asks for the server's login password |
+| Set a forgotten PIN again | `sudo home-password pin` |
+| Change the camera's password | On the camera first, then `sudo camera-secrets set` |
+| See what went wrong | `sudo home-diag report 24` |
+| Update the kit | `git pull`, then run the steps that changed |
+| Restore a backup | Read `/srv/data/.system-backup/HOW-TO-RESTORE.txt` |

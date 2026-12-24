@@ -1,0 +1,56 @@
+# Home server kit
+
+Turns a spare laptop or PC into a private home server, step by step.
+
+| You get | With |
+|---|---|
+| Ad blocking for every device at home | AdGuard Home |
+| Your films, shows and photos | Jellyfin |
+| One home page for everything, at `http://goto` | Caddy and small programs in this kit |
+| Secure access from anywhere, nothing open on your router | Tailscale |
+| A map of your home network, monitoring and speed tests | This kit, Uptime Kuma, Speedtest Tracker |
+| File sharing | Samba |
+| Nightly backups, weekly updates that undo themselves if an app breaks | This kit, Borg |
+| Optional: CCTV live view, VPN exit node, wall display with screensaver, cable with Wi-Fi backup | go2rtc, gluetun, Chromium, this kit |
+
+## What you need
+- A computer you can erase, with 4 GB of memory or more (8 GB is comfortable) and **Debian 13**
+- A router where you can reserve an address and change the DNS server
+- A free Tailscale account
+- Best: a second drive for media and backups
+- 1 to 2 hours
+
+## Start
+**By hand:** follow [docs/guide.md](docs/guide.md).
+
+**With an AI agent** such as Claude Code: install Debian and copy the kit first (guide, parts 1 and 2), then tell it: *"Read AGENTS.md and set up this server."* It does the technical steps and tells you when something needs you, such as passwords or signing in.
+
+In short:
+
+```
+./setup.sh                      # questions about your home
+sudo ./install.sh status        # the steps, and who does each one
+sudo ./install.sh next          # repeat until everything is done
+sudo ./install.sh check         # test the result
+```
+
+## Before you rely on it
+- **It changes the whole computer**: SSH, firewall, DNS, drives. Use a fresh Debian, not a computer with other jobs.
+- **When this server is off, websites may stop loading at home**, because your router sends lookups to it. The guide says how to undo that quickly.
+- **The backup is inside the same computer.** Keep another copy of photos and documents elsewhere.
+- Everyone on your home network can see the home page and edit the family board. Restarting, cameras, VPN and settings need a password.
+- **What was tested:** see [docs/tested.md](docs/tested.md). Some parts could only be tested on the original server.
+
+## In this folder
+| | |
+|---|---|
+| [docs/guide.md](docs/guide.md) | The full guide |
+| [AGENTS.md](AGENTS.md) | Rules and steps for AI agents |
+| [docs/tailscale.md](docs/tailscale.md) | Settings in Tailscale's website, and sharing with family |
+| [docs/how-it-works.md](docs/how-it-works.md) | Traffic, passwords and security |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Common faults, undoing and removing |
+| `steps/` | One script per step |
+| `files/` | Everything that goes on the server. `@@NAME@@` is filled in from your settings |
+
+## Credits
+The font is Anek by Ek Type, under the SIL Open Font License ([licence](docs/font-license.txt)). AdGuard Home, Jellyfin, Uptime Kuma, Speedtest Tracker, go2rtc, gluetun, Caddy, Tailscale and Borg are separate projects with their own licences. The kit downloads them and is not connected to them.

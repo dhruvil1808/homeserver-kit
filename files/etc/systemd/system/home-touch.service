@@ -1,0 +1,6 @@
+[Unit]
+Description=Turn touch to match the screen
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/home-touch

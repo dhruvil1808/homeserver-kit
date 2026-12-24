@@ -1,0 +1,7 @@
+#!/bin/sh
+# Renews the goto certificate when under 30 days are left (renew-goto-cert.timer, daily)
+set -e
+D=/etc/goto-cert; before=$(sha256sum $D/cert.pem)
+tailscale cert --min-validity 720h --cert-file $D/cert.pem --key-file $D/key.pem @@TS_HOST@@ >/dev/null
+chmod 600 $D/key.pem
+[ "$before" = "$(sha256sum $D/cert.pem)" ] || docker restart goto >/dev/null

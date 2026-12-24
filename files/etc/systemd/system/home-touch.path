@@ -1,0 +1,6 @@
+[Unit]
+Description=Watch for the screen being turned
+[Path]
+PathChanged=/run/user/@@SCREEN_UID@@/home-rotate
+[Install]
+WantedBy=multi-user.target

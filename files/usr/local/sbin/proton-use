@@ -1,0 +1,18 @@
+#!/usr/bin/python3 -I
+# Usage: proton-use <country>   Switches the Proton VPN to countries/<country>.conf
+#        proton-use off         Stops it. It stays off, also after a restart, until a country is chosen
+import os, re, subprocess, sys
+B = "/opt/apps/proton"; have = sorted(f[:-5] for f in os.listdir(B + "/countries") if re.fullmatch(r"[a-z0-9-]+\.conf", f))
+if sys.argv[1:] == ["off"]:
+    rc = subprocess.run(["docker", "compose", "stop"], cwd=B).returncode
+    if rc == 0: open(B + "/active-country", "w").write("off")
+    sys.exit(rc)
+if len(sys.argv) < 2 or sys.argv[1] not in have: sys.exit("Choose one of: " + ", ".join(have + ["off"]))
+c = dict(re.findall(r"(?m)^\s*(\w+)\s*=\s*(.+?)\s*$", open(f"{B}/countries/{sys.argv[1]}.conf").read()))
+host, port = c["Endpoint"].rsplit(":", 1)
+v4 = ",".join(a.strip() for a in c["Address"].split(",") if ":" not in a)
+os.umask(0o077)
+with open(B + "/active.env.tmp", "w") as f:
+    f.write(f"WIREGUARD_PRIVATE_KEY={c['PrivateKey']}\nWIREGUARD_PUBLIC_KEY={c['PublicKey']}\nWIREGUARD_ENDPOINT_IP={host}\nWIREGUARD_ENDPOINT_PORT={port}\nWIREGUARD_ADDRESSES={v4}\nWIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL=25s\n")
+os.replace(B + "/active.env.tmp", B + "/active.env"); open(B + "/active-country", "w").write(sys.argv[1])
+if "--no-start" not in sys.argv: sys.exit(subprocess.run(["docker", "compose", "up", "-d", "--force-recreate"], cwd=B).returncode)

@@ -1,0 +1,12 @@
+[Unit]
+Description=Home host firewall (inet homefw)
+After=network-pre.target nftables.service
+Wants=network-pre.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/homefw.nft
+ExecStartPost=-/usr/local/sbin/homefw-ipv6
+ExecStop=/usr/sbin/nft delete table inet homefw
+[Install]
+WantedBy=multi-user.target

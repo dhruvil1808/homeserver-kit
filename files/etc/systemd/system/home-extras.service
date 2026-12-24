@@ -1,0 +1,31 @@
+[Unit]
+Description=Screensaver photos, weather and family board for the home dashboard
+After=srv-data.mount home-system.service
+Before=docker.service
+[Service]
+ExecStart=/usr/local/sbin/home-extras
+RuntimeDirectory=home-extras
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=home-extras
+StateDirectoryMode=0700
+CacheDirectory=home-extras
+CacheDirectoryMode=0700
+Restart=on-failure
+RestartSec=3
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=500M
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/srv/data/.system-backup
+[Install]
+WantedBy=multi-user.target

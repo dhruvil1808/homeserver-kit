@@ -1,0 +1,9 @@
+[Unit]
+Description=Keyboard and touchpad off while the laptop is folded back
+[Service]
+ExecStart=/usr/local/sbin/home-fold
+ExecStopPost=/usr/local/sbin/home-fold --on
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

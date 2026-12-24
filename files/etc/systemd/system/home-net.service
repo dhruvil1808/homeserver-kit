@@ -1,0 +1,11 @@
+[Unit]
+Description=Network cable first, Wi-Fi as backup
+After=networking.service ifup@@@WIFI_IF@@.service
+[Service]
+ExecStart=/usr/local/sbin/home-net
+Restart=always
+RestartSec=5
+# the connection must survive a restart of this service
+KillMode=process
+[Install]
+WantedBy=multi-user.target

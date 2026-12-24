@@ -1,0 +1,11 @@
+services:
+  uptime-kuma:
+    image: louislam/uptime-kuma:2
+    container_name: uptime-kuma
+    restart: unless-stopped
+    ports: ["0.0.0.0:3001:3001"]
+    environment: { TZ: @@TIMEZONE@@ }
+    volumes: ["./data:/app/data"]
+    mem_limit: 512m
+networks:   # a fixed name, because the firewall (/etc/homefw.nft) has rules for it
+  default: { driver_opts: { com.docker.network.bridge.name: br-kuma } }

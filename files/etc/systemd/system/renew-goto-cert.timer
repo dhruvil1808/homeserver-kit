@@ -1,0 +1,7 @@
+[Unit]
+Description=Daily goto certificate check
+[Timer]
+OnCalendar=*-*-* 04:40
+Persistent=true
+[Install]
+WantedBy=timers.target

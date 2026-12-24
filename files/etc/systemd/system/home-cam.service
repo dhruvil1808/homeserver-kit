@@ -1,0 +1,17 @@
+[Unit]
+Description=Camera page password gate
+Before=docker.service
+[Service]
+ExecStart=/usr/local/sbin/home-cam
+RuntimeDirectory=home-cam
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/apps/go2rtc
+ProtectHome=yes
+PrivateTmp=yes
+[Install]
+WantedBy=multi-user.target

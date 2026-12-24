@@ -1,0 +1,9 @@
+[Unit]
+Description=Update the home server apps, one at a time
+After=docker.service network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/update-apps
+TimeoutStartSec=2h
+Nice=10

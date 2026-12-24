@@ -1,0 +1,18 @@
+The backups are in the "repo" folder, made with Borg (apt install borgbackup). Run everything as root.
+  export BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes; R=/srv/data/.system-backup/repo
+  borg list $R                     shows the backups (NAME below)
+
+ONE APP (example: Uptime Kuma)
+  cd /opt/apps/uptime-kuma && docker compose stop && mv data data.old
+  cd / && borg extract $R::NAME opt/apps/uptime-kuma/data
+  cd /opt/apps/uptime-kuma && docker compose up -d        then delete data.old
+
+NEW SYSTEM DRIVE
+  1. Start from a Debian live USB, install cryptsetup and borgbackup. Unlock this drive with the recovery key:
+     cryptsetup open /dev/sdX1 homedata && mkdir -p /srv/data && mount /dev/mapper/homedata /srv/data
+  2. Make an EFI, a root (ext4) and a swap partition on the new drive. Mount root at /mnt and EFI at /mnt/boot/efi.
+  3. cd /mnt && borg extract --numeric-ids $R::NAME && mkdir -p proc sys dev run tmp var/tmp var/cache srv/data && chmod 1777 tmp var/tmp
+  4. Put the new partition UUIDs in /mnt/etc/fstab.
+  5. Bind-mount /dev /proc /sys, chroot /mnt, then: grub-install && update-grub && update-initramfs -u
+  6. After starting: in each folder of /opt/apps run: docker compose up -d
+  7. If the media drive does not unlock itself: systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 /dev/sdX1

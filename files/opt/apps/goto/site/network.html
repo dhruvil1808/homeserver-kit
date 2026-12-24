@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="apple-touch-icon" href="/icon2.png"><link rel="icon" href="/icon2.png"><meta name="theme-color" content="rgb(30,30,30)"><link rel="stylesheet" href="/console.css">
+<title>Home network</title><style>
+html{font-size:clamp(16px,min(.95vw,1.75svh),34px)}html,body{background:rgb(30,30,30)}
+body{height:100svh;overflow:hidden;gap:clamp(.2rem,1svh,1rem);padding:clamp(.55rem,min(2vw,2svh),2rem)}[hidden]{display:none!important}
+.topbar{flex:none;flex-wrap:nowrap;align-items:center}.home,#log{flex:none;min-height:2.75rem;padding:0 1.1em;background:#111112;border:1px solid #ffffff38;color:#fff}.home:hover,#log:hover{background:#2a2a2c}#log{margin-left:auto;border-radius:2em;font:inherit;font-weight:700;cursor:pointer;white-space:nowrap}
+.pagetitle{min-width:0;font-size:clamp(1.15rem,min(3vw,4.4svh),2.4rem);font-weight:650;line-height:1.1}
+#say{flex:none;margin:0;font-weight:500;font-size:clamp(.92rem,1.1rem,1.7rem);line-height:1.3;color:#d3d6e0;max-width:75ch}
+main{flex:1;min-height:0;display:block;container-type:size;position:relative;overflow:clip;margin-inline:calc(-1*clamp(.55rem,min(2vw,2svh),2rem))}
+#stage{--w:29.5;--h:11.5;--u:min(100cqw/var(--w),100cqh/var(--h));position:absolute;left:50%;top:50%;width:calc(var(--u)*var(--w));height:calc(var(--u)*var(--h));translate:-50% -50%}
+#wires{position:absolute;z-index:1;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+#wires path{fill:none;stroke-linecap:round;stroke-linejoin:round;stroke:var(--c)}#wires .g{display:none}#wires .w{stroke-width:.13}#wires .f{stroke:#fff;stroke-width:.06;opacity:.7;stroke-dasharray:.3 2.7;animation:go 1.5s steps(20) infinite}@keyframes go{to{stroke-dashoffset:-3}}
+#wires .down{--c:#b8393e!important}#wires .down.w{stroke-dasharray:.02 .3;stroke-width:.13}#wires .wait{--c:#5b5f6b!important}#wires .air.w{stroke-dasharray:.02 .26;stroke-width:.12}
+.n{position:absolute;width:0;height:0;color:#fff;text-decoration:none}
+.n .dv{z-index:2}.n img{position:absolute;--k:calc(var(--u)*var(--s,1));width:calc(var(--k)*6.8);height:calc(var(--k)*6.8);left:calc(var(--k)*-3.4);top:calc(var(--k)*-4.138);pointer-events:none}.n.wait img{filter:saturate(.2)}
+.hit{position:absolute;left:calc(var(--u)*-1.6);top:calc(var(--u)*-1.4);width:calc(var(--u)*3.2);height:calc(var(--u)*2.2)}
+.hit{z-index:3}.t{position:absolute;z-index:4;white-space:nowrap;line-height:1.15}.t b{display:block;font-weight:700;font-size:clamp(14px,calc(var(--u)*.48),40px)}.t span{display:block;font-weight:600;font-size:clamp(12.5px,calc(var(--u)*.37),30px);color:#6fd3a0}.n.down .t span{color:#ff9c9c}.n.wait .t span{color:#a6abb8}
+.n[data-art=router] .t.under{left:calc(var(--u)*-.55)}
+.t.under{left:0;top:calc(var(--u)*var(--b));translate:-50% 0;text-align:center}.n:has(.side){--s:.86}.tall .n{--s:.84}.tall .n[data-art=router]{--s:.76}.t.side{left:calc(var(--u)*2.15);top:calc(var(--u)*.08);translate:0 -100%}
+.n[data-art=camera] .t.side{translate:0 -45%}.tall .n[data-art=camera] .t.side{translate:0 -50%}
+@media (max-width:600px) and (min-aspect-ratio:1/1){.n[data-art=ssd] .t,.n[data-art=hdd] .t{white-space:normal;width:min-content}}
+a.n:hover b{text-decoration:underline}a.n:focus-visible{outline:none}a.n:focus-visible b{outline:2px solid #fff;outline-offset:3px;border-radius:3px}
+#stage.tall{--w:8.7;--h:18.8}.tall .t.side{left:calc(var(--u)*2.02);top:calc(var(--u)*-.1);translate:0 -50%}
+dialog{width:min(40rem,calc(100vw - 1.5rem));max-height:calc(100svh - 1.5rem);padding:1.1rem;border:1px solid #ffffff38;border-radius:1.2rem;background:#161617;color:#fff;overflow:auto}dialog::backdrop{background:#000c}
+dialog header{display:flex;justify-content:space-between;align-items:center}dialog h2{margin:0;font-size:1.25rem}#x{width:2.75rem;height:2.75rem;border:0;border-radius:50%;background:none;color:#c9ccd6;font-size:1.8rem;line-height:1;cursor:pointer}
+#list{list-style:none;margin:.5rem 0 0;padding:0;display:grid;gap:.35rem}#list li{display:flex;justify-content:space-between;gap:1rem;padding:.55rem .8rem;border-radius:.7rem;background:#ffffff12;font-weight:600}#list span{color:#b9bdc9;font-weight:500;text-align:right}
+</style></head><body><header class="topbar">
+<a class="home" href="/home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Home</a>
+<h1 class="pagetitle" id="head" role="status">Home network</h1><button id="log" type="button">Drops</button></header>
+<p id="say" hidden></p>
+<main><div id="stage"><svg id="wires" aria-hidden="true"></svg></div></main>
+<dialog id="dlg" aria-labelledby="dh"><header><h2 id="dh">Drops in the last 7 days</h2><button id="x" type="button" aria-label="Close">&times;</button></header><ul id="list"></ul></dialog>
+<script>
+const $=i=>document.getElementById(i),esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const stage=$('stage'),portrait=matchMedia('(max-aspect-ratio:1/1)');let N=null,made='',wired='';
+const ago=s=>s<60?'under 1 min':s<3600?Math.round(s/60)+' min':s<86400?Math.round(s/3600)+' h':Math.round(s/86400)+' d';
+const when=t=>new Date(t*1000).toLocaleString(undefined,{weekday:'short',hour:'numeric',minute:'2-digit'});
+const COL={internet:'#3fae78',router:'#3fae78',tplink:'#3fae78',living:'#3fae78',kids:'#3fae78',study:'#3fae78',server:'#3fae78',camera:'#3fae78',drive:'#3fae78'},DECO=['living','kids','study'];
+/* the pictures were taken from this angle: floor position (x,z) to stage position, in stage units */
+const cx=.9524,sx=.3048,cz=.5452,sz=.1745,P=(x,z)=>[x*cx-z*sx,x*sz+z*cz],lean=sx/cx,SX=12,CP=[-8.1,9.1];
+function plan(){const tall=portrait.matches,L=[],at={},add=(id,name,art,x,y,o)=>{at[id]=[x,y];L.push({id,name,art,x,y,...o})};let k=0;const subs=N.decos.slice(0,4),art=d=>d.kind==='router'?'tplink':DECO[k++%3],cam=N.camera,drives=(N.drives||[]).slice(0,2),dart=d=>d.id==='system'?'ssd':'hdd';let h=11.5;
+ if(tall){const X=2.95,y=i=>2.4+i*2.5;add('internet','Internet','internet',X,y(0),{href:'/speedtest'});add('router','@@ROUTER_NAME@@','router',X,y(1),{href:'/router'});let r=2;if(cam)add('camera',cam.name,'camera',X,y(r++),{href:'/cameras'});subs.forEach(d=>add(d.id,d.name,art(d),X,y(r++)));add('server','Server','server',X,y(r++),{href:'/system'});drives.forEach(d=>add(d.id,d.name,dart(d),X,y(r++),{href:'/system'}));h=y(r-1)+1.4}
+ else{const o=[12.55,5.6],f=(x,z)=>{const p=P(x,z);return[p[0]+o[0],p[1]+o[1]]},b=s=>.72*s/2+.3;add('internet','Internet','internet',...f(-10.5,0),{href:'/speedtest',b:b(3)});add('router','@@ROUTER_NAME@@','router',...f(-4.9,0),{href:'/router',b:b(3.9)});
+  /* an odd number leaves one place empty, so the server's line always has a free lane in the middle */
+  const m=subs.length+subs.length%2;subs.forEach((d,i)=>{const z=(i-(m-1)/2)*4.2;add(d.id,d.name,art(d),...f(3.4+z*lean,z),{z})});add('server','Server','server',...f(SX,0),{href:'/system'});if(cam)add('camera',cam.name,'camera',...f(...CP),{href:'/cameras'});drives.forEach((d,i)=>{const z=i?4.2:-4.2;add(d.id,d.name,dart(d),...f(SX+z*lean,z),{href:'/system'})});plan.f=f}
+ return{L,at,tall,h}}
+function paint(){const now=Date.now()/1000,old=now-N.time>120,S={},X={internet:N.internet,router:N.router};N.decos.forEach(d=>X[d.id]=d);if(N.camera)X.camera=N.camera;const DR=N.drives||[];DR.forEach(d=>X[d.id]=d);
+ for(const k in X)S[k]=old||!N.link||!X[k]||X[k].up==null?'wait':X[k].up?'up':'down';DR.forEach(d=>S[d.id]=old||d.up==null?'wait':d.up?'up':'down');S.server=old?'wait':N.link?'up':'down';
+ const Q=plan(),key=JSON.stringify(Q);stage.classList.toggle('tall',Q.tall);stage.style.setProperty('--h',Q.h);
+ if(key!==made){made=key;wired='';stage.querySelectorAll('.n').forEach(e=>e.remove());const W=Q.tall?8.7:29.5,H=Q.h;stage.insertAdjacentHTML('beforeend',Q.L.map(n=>{const g=n.href?'a':'div';return `<${g} class="n" id="n-${n.id}" data-art="${n.art}" style="left:${n.x/W*100}%;top:${n.y/H*100}%"${n.href?` href="${n.href}"`:''}><span class="hit"></span><img class="gd" alt=""><img class="dv" alt=""><span class="t ${n.b?'under':'side'}"${n.b?` style="--b:${n.b}"`:''}><b>${esc(n.name)}</b> <span></span></span></${g}>`}).join(''))}
+ const V=N.decos.find(d=>d.id===N.via);
+ for(const n of Q.L){const e=$('n-'+n.id),s=S[n.id],x=X[n.id],src='/net3d-l-'+(s==='down'?(DECO.includes(n.art)?'deco':n.art)+'-off':n.art)+'.webp';e.className='n '+s;for(const[q,u]of[['.gd',src],['.dv',src.replace('.webp','-top.webp')]]){const im=e.querySelector(q);if(im.getAttribute('src')!==u)im.src=u}
+  e.querySelector('.t>span').textContent=s==='wait'?'Checking':s==='down'?'Down'+(x&&x.since?' '+ago(now-x.since):''):n.id==='server'?(N.link==='Cable'?'On the cable':'On Wi-Fi'):'Up'}
+ const dn=N.decos.filter(d=>S[d.id]==='down').map(d=>d.name);let h='Everything is connected',m='';
+ if(old){h='No recent check';m='The server has not checked the network in the last 2 minutes.'}else if(!N.link){h='The server is offline';m='It is not connected to the network. Check its cable or Wi-Fi.'}
+ else if(S.router==='down'){h='@@ROUTER_NAME@@ is down';m=dn.length<N.decos.length?'Other Wi-Fi units still answer. Check the router\u2019s power and cables.':'Nothing else is answering either. Check the power.'}
+ else if(S.internet==='down'){h='Internet is down';m='The @@ROUTER_NAME@@ is on. Look for a red light on it, or call your internet provider.'}
+ else if(dn.length){h=(dn.length>1?dn.slice(0,-1).join(', ')+' and '+dn.at(-1)+' are':dn[0]+' is')+' down';m='Check that the power is on there.'}
+ else if(DR.some(d=>S[d.id]==='down')){const b=DR.filter(d=>S[d.id]==='down');h=b.length>1?'Both drives have a problem':b[0].name+' has a problem';m='The server can\u2019t use '+(b.length>1?'them':'it')+' properly. Copy anything important, then check the drive'+(b.length>1?'s.':'.')}
+ else if(S.camera==='down'){h=N.camera.name+' is down';m='Check its power and network connection.'}
+ else if(Object.values(S).includes('wait'))h='Checking the network\u2026';
+ if($('head').textContent!==h)$('head').textContent=h;$('say').textContent=m;$('say').hidden=!m;
+ const nm={internet:'Internet',router:'@@ROUTER_NAME@@',server:'Server connection'};[...N.decos,...DR,...(N.camera?[N.camera]:[])].forEach(d=>nm[d.id]=d.name);
+ const rows=[...Object.keys(X).filter(k=>S[k]==='down').map(k=>[nm[k],'Down now, since '+when(X[k].since)]),...N.events.map(e=>[nm[e.id]||e.id,when(e.from)+', for '+ago(e.to-e.from)])];
+ $('list').innerHTML=rows.length?rows.map(r=>`<li>${esc(r[0])}<span>${esc(r[1])}</span></li>`).join(''):'<li>None recorded</li>';$('log').textContent='Drops'+(rows.length?' ('+rows.length+')':'');
+ wires(Q,S)}
+/* a path through points with rounded corners */
+function path(p,q=.45){let d=`M${p[0]}`;for(let i=1;i<p.length-1;i++){const a=p[i-1],b=p[i],c=p[i+1],la=Math.hypot(b[0]-a[0],b[1]-a[1]),lc=Math.hypot(c[0]-b[0],c[1]-b[1]),r=Math.min(q,la/2,lc/2),m=(u,l)=>[b[0]+(u[0]-b[0])*r/l,b[1]+(u[1]-b[1])*r/l];d+=`L${m(a,la)}Q${b} ${m(c,lc)}`}return d+`L${p.at(-1)}`}
+function wires(Q,S){const O=[],R=S.router==='down',subs=N.decos.slice(0,4),at=Q.at,wifi=N.link==='Wi-Fi',via=wifi&&subs.find(d=>d.id===N.via),put=(c,cls,p)=>{const d=path(p);O.push(`<g style="--c:${c}"><path class="g ${cls}" d="${d}"/><path class="w ${cls}" d="${d}"/>${/^up/.test(cls)?`<path class="f" d="${d}"/>`:''}</g>`)},art=id=>Q.L.find(n=>n.id===id).art;
+ const s1=S.internet==='down'||R?'down':S.router==='wait'?'wait':S.internet,sv=(R&&!wifi?'down':S.server)+(wifi?' air':'');
+ /* a line from the middle of a device (hidden under it), over the flat top and down the slope to the floor */
+ const HALF={internet:1.5,router:1.95,server:1.7},ramp=(id,p,v,k)=>{const h=HALF[id]||1.5,o=[[p[0],p[1]-.508*k]];for(let i=0;i<=8;i++){const q=i/8,d=(h+.62*q)*k;o.push([p[0]+v[0]*d,p[1]+v[1]*d-.508*k*(1-q*q*(3-2*q))])}return o},rev=a=>a.reverse();
+ if(Q.tall){const k=id=>id==='router'?.76:.84,L=[-cx,-sz],D=[0,.601],at2=(id,o=0)=>[at[id][0],at[id][1]+o],go=(c,cls,a,oa,b,x)=>{const A=ramp(a,at2(a,oa),L,k(a)),B=ramp(b,at2(b),L,k(b)),e=q=>[x,q.at(-1)[1]-(q.at(-1)[0]-x)*.1833];put(c,cls,[...A,e(A),e(B),...rev(B)])};
+  put(COL.internet,s1,[...ramp('internet',at2('internet'),D,.84),...rev(ramp('router',at2('router'),[0,-.601],.76))]);
+  subs.forEach((d,i)=>go(COL[art(d.id)],R?'down':S[d.id],'router',(i-1.5)*.16,d.id,.62+(i-1.5)*.16));
+  go(COL.server,sv,via?via.id:'router',via?.3:.5,'server',.1);const down=(c,cls,a,b)=>put(c,cls,[...ramp(a,at2(a),D,k(a)),...rev(ramp(b,at2(b),[0,-.601],k(b)))]);
+  if(N.camera)down(COL.camera,R?'down':S.camera,'router','camera');(N.drives||[]).slice(0,2).forEach((d,i)=>i?go(COL.drive,S[d.id],'server',.3,d.id,.35):down(COL.drive,S[d.id],'server',d.id))}
+ else{const f=plan.f,Z=id=>Q.L.find(n=>n.id===id).z,n=subs.length+subs.length%2,E=[cx,sz],W=[-cx,-sz],K=.86,X=z=>3.4+z*lean,srv=()=>rev(ramp('server',f(SX,0),W,K));
+  put(COL.internet,s1,[...ramp('internet',f(-10.5,0),E,1),...rev(ramp('router',f(-4.9,0),W,1))]);
+  subs.forEach((d,i)=>{const z=Z(d.id),o=(i-(n-1)/2)*.34,l=-1.35-Math.abs(i-(n-1)/2)*.5;put(COL[art(d.id)],R?'down':S[d.id],[...ramp('router',f(-4.9,o),E,1),f(l,o),f(l,z),...rev(ramp(d.id,f(X(z),z),W,K))])});
+  if(via){const z=Z(via.id);put(COL.server,sv,[...ramp(via.id,f(X(z),z),E,K),f(9+z*lean,z),f(9,0),...srv()])}
+  else put(COL.server,sv,[...ramp('router',f(-4.9,0),E,1),f(5,0),f(5,-1.5),f(9,-1.5),f(9,0),...srv()]);
+  if(N.camera)put(COL.camera,R?'down':S.camera,[...ramp('router',f(-4.9,.6),W,1),f(CP[0],.6),...rev(ramp('camera',f(...CP),[sx,-cz],K))]);
+  (N.drives||[]).slice(0,2).forEach((d,i)=>{const q=i?.601:-.601;put(COL.drive,S[d.id],[...ramp('server',f(SX,0),[0,q],K),...rev(ramp(d.id,at[d.id],[0,-q],K))])})}
+ const h=O.join('');if(h!==wired){wired=h;const w=$('wires');w.setAttribute('viewBox',`0 0 ${Q.tall?8.7:29.5} ${Q.h}`);w.innerHTML=h}}
+async function load(){try{const r=await fetch('/api/network',{cache:'no-store',signal:AbortSignal.timeout(6000)});if(!r.ok)throw 0;N=await r.json()}catch{if(!N){$('head').textContent='Can\u2019t reach the server';$('say').textContent='Trying again every few seconds.';$('say').hidden=false;return}N={...N,time:0}}paint()}
+portrait.addEventListener('change',()=>N&&paint());
+$('log').onclick=()=>$('dlg').showModal();$('x').onclick=()=>$('dlg').close();$('dlg').onclick=e=>{if(e.target===$('dlg'))$('dlg').close()};
+load();setInterval(()=>document.hidden||load(),5000);document.addEventListener('visibilitychange',()=>document.hidden||load());
+</script></body></html>

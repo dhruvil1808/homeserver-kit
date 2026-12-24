@@ -1,0 +1,31 @@
+#!/usr/bin/python3 -I
+"""Turns the laptop's screen to match how it is standing. Started inside the display by home-display.
+Reads the tilt sensor once a second and turns the screen after two matching readings. Flat on a table: stays as it was.
+Touch follows through home-touch, which watches the file written here."""
+import glob, math, os, subprocess, time
+OUT = next((os.path.basename(p).split("-", 1)[1] for p in glob.glob("/sys/class/drm/card*-eDP-*")), "eDP-1")
+def sensor():
+    for d in glob.glob("/sys/bus/iio/devices/iio:device*"):
+        try:
+            if open(d + "/name").read().strip() == "accel_3d": return d
+        except OSError: pass
+def read(d): return [int(open(f"{d}/in_accel_{a}_raw").read()) for a in "xyz"]
+def side(x, y, z, now="normal"):
+    g = math.sqrt(x * x + y * y + z * z)
+    if not g or math.hypot(x, y) < .45 * g: return now           # nearly flat: no clear "up"
+    a, b = abs(x), abs(y)
+    if max(a, b) < 1.4 * min(a, b): return now                    # near a corner: do not flicker
+    if a > b: return "90" if x > 0 else "270"
+    return "180" if y > 0 else "normal"
+def main():
+    now, last, d = None, None, None
+    while True:
+        try:
+            d = d or sensor()
+            want = side(*read(d), now or "normal")
+            if want == last and want != now and subprocess.run(["wlr-randr", "--output", OUT, "--transform", want], timeout=10).returncode == 0:
+                now = want; open(os.environ["XDG_RUNTIME_DIR"] + "/home-rotate", "w").write(want); print("screen turned:", want, flush=True)
+            last = want
+        except Exception as e: print("rotate:", e, flush=True); d = None; time.sleep(10)
+        time.sleep(1)
+if __name__ == "__main__": main()

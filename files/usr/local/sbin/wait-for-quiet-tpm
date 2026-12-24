@@ -1,0 +1,12 @@
+#!/bin/sh
+# Each driver Debian loads is recorded in the security chip, which interrupts an unlock in progress.
+# Wait until nothing new was recorded for 2 seconds; go ahead after 20 seconds in any case.
+f=/sys/kernel/security/ima/runtime_measurements_count; last=; same=0
+for i in $(seq 40); do
+  now=$(cat $f 2>/dev/null) || exit 0
+  if [ "$now" = "$last" ]; then same=$((same+1)); else same=0; last=$now; fi
+  [ $same -ge 4 ] && break
+  sleep 0.5
+done
+echo "security chip quiet after $i checks"
+exit 0

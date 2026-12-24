@@ -1,0 +1,8 @@
+[Unit]
+Description=Nightly system backup
+[Timer]
+OnCalendar=*-*-* 02:30
+Persistent=true
+RandomizedDelaySec=0
+[Install]
+WantedBy=timers.target

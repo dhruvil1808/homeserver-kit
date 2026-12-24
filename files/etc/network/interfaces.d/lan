@@ -1,0 +1,7 @@
+# The network cable, used by home-net as "ifup <adapter>=lan"
+iface lan inet dhcp
+	hwaddress @@WIFI_MAC@@
+#@if IPV6_DNS
+	# the router hands this address out as the DNS server for IPv6
+	post-up ip -6 addr replace @@IPV6_DNS@@/64 dev $IFACE nodad || true
+#@end

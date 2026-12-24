@@ -1,0 +1,188 @@
+#!/usr/bin/python3 -I
+"""Checks the network and the server once a minute and keeps a log, so faults can be traced afterwards.
+  sudo home-diag report [hours]   readable summary (default 24)
+  sudo home-diag once             one check, printed
+Log: /var/log/home-diag/DATE.jsonl (14 days). When something breaks, details from that moment go in snap-*.txt.
+Never records which sites are visited."""
+import concurrent.futures as cf, datetime as dt, glob, json, os, re, secrets, socket, struct, subprocess, sys, time
+E = os.environ.get; DIR = E("DIAG_DIR", "/var/log/home-diag"); CONF = json.load(open(E("DIAG_CONF", "/etc/home-map.json")))
+GW = CONF["router"]; NET = GW.rsplit(".", 1)[0] + "."; OWN = "@@LAN_IP@@"; MAP = "/run/home-map/network.json"
+DEV = {d["id"]: d for d in CONF["decos"] + ([CONF["camera"]] if CONF.get("camera") else []) if not d.get("quiet")}
+NAMES = {"router": "@@ROUTER_NAME@@", "internet": "Internet", **{k: d["name"] for k, d in DEV.items()}}
+def run(*a, t=15):
+    try: return subprocess.run(a, capture_output=True, text=True, timeout=t).stdout
+    except Exception: return ""
+def rd(p):
+    try: return open(p).read().strip()
+    except OSError: return None
+def ping(ip):
+    """[lost %, average ms, worst ms] over 10 pings"""
+    if not ip: return None
+    o = run("ping", "-n", "-q", "-c10", "-i0.2", "-W1", ip); m = re.search(r"(\d+) received", o); q = re.search(r"= [\d.]+/([\d.]+)/([\d.]+)", o)
+    return [100 - 10 * int(m[1]) if m else 100, round(float(q[1]), 1) if q else None, round(float(q[2]), 1) if q else None]
+def dns(server):
+    """ms for a name that can't be in any cache, or None"""
+    i = secrets.randbits(16); name = f"check-{secrets.token_hex(4)}.example.com"
+    q = struct.pack(">6H", i, 256, 1, 0, 0, 0) + b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + b"\0\0\1\0\1"; t = time.monotonic()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(4); s.connect((server, 53)); s.send(q); r = s.recv(1500)
+            return round((time.monotonic() - t) * 1000) if r[:2] == q[:2] and r[3] & 15 in (0, 3) else None
+    except OSError: return None
+def port(ip, p):
+    t = time.monotonic()
+    try: socket.create_connection((ip, p), 4).close(); return round((time.monotonic() - t) * 1000)
+    except (OSError, TypeError): return None
+def link():
+    d = {"use": None, "cable": None, "mbps": None}
+    for p in [p for p in glob.glob("/sys/class/net/e*") if os.path.exists(p + "/device")]:
+        n = os.path.basename(p); d["cable"] = rd(p + "/carrier") == "1"; d["mbps"] = int(rd(p + "/speed") or 0) if d["cable"] else None
+        d["changes"] = int(rd(p + "/carrier_changes") or 0)
+        if NET in run("ip", "-4", "-o", "addr", "show", n): d["use"] = "cable"
+    for p in glob.glob("/sys/class/net/wl*"):
+        n = os.path.basename(p)
+        if NET in run("ip", "-4", "-o", "addr", "show", n):
+            d["use"] = d["use"] or "wifi"; o = run("/usr/sbin/iw", "dev", n, "link")
+            for k, r in (("signal", r"signal: (-\d+)"), ("rate", r"tx bitrate: ([\d.]+)"), ("freq", r"freq: (\d+)")):
+                m = re.search(r, o); d[k] = float(m[1]) if m else None
+    try: d["via"] = json.load(open(MAP)).get("via")
+    except (OSError, ValueError): pass
+    return d
+def tail(*pre):
+    """Is this Tailscale node connected, is its exit node approved, and how are active devices reaching it"""
+    try: s = json.loads(run(*pre, "tailscale", "status", "--json"))
+    except ValueError: return None
+    me = s.get("Self") or {}
+    return {"state": s.get("BackendState"), "online": me.get("Online"), "exit_ok": "0.0.0.0/0" in (me.get("AllowedIPs") or []), "warn": [str(h)[:160] for h in s.get("Health") or []],
+            "active": {p.get("HostName"): "direct" if p.get("CurAddr") else "relay " + (p.get("Relay") or "?") for p in (s.get("Peer") or {}).values() if p.get("Active")}}
+def smart():
+    out = {}
+    for d in sorted(os.path.basename(p) for p in glob.glob("/sys/block/sd*") + glob.glob("/sys/block/nvme*n1")):
+        try: j = json.loads(run("smartctl", "-n", "standby", "-j", "-H", "-A", "/dev/" + d))
+        except ValueError: continue
+        a = {x["id"]: x["raw"]["value"] for x in (j.get("ata_smart_attributes") or {}).get("table", [])}
+        out[d] = {"ok": (j.get("smart_status") or {}).get("passed"), "moved": a.get(5), "pending": a.get(197), "uncorrectable": a.get(187), "life": a.get(231), "temp": (j.get("temperature") or {}).get("current")}
+    return out
+def check(pool, mem):
+    now = time.time(); r = {"t": int(now)}
+    seen = {m[2].lower(): m[1] for m in re.finditer(r"(?m)^(\S+) dev \S+ lladdr (\S+)", run("ip", "-4", "neigh", "show")) if m[1].startswith(NET)}
+    for k, d in DEV.items(): mem.setdefault("ip", {})[k] = seen.get(d["mac"], mem.get("ip", {}).get(k))
+    p = {k: pool.submit(ping, ip) for k, ip in {"router": GW, "internet": "1.1.1.1", **mem["ip"]}.items()}
+    ts = pool.submit(tail); off = rd("/opt/apps/proton/active-country") == "off"; pt = None if off else pool.submit(tail, "docker", "exec", "proton-tailscale")
+    cam = pool.submit(port, mem["ip"].get("camera"), 554) if "camera" in DEV else None
+    r["link"] = link(); r["ping"] = {k: j.result() for k, j in p.items()}; r["tailscale"] = ts.result(); r["camera_ms"] = cam and cam.result()
+    r["proton"] = {"off": True} if off else {"node": pt.result()}
+    if mem.get("dnsbad") or now - mem.get("dns", 0) > 290:   # every 5 minutes, or every minute while it is failing
+        a = pool.submit(dns, OWN); b = pool.submit(dns, "1.1.1.1"); r["dns"] = {"adguard": a.result(), "direct": b.result()}; mem["dns"] = now; mem["dnsbad"] = None in r["dns"].values()
+        if not off:
+            m = re.search(r"(?m)^loc=(\w\w)", run("docker", "exec", "proton-vpn", "wget", "-qO-", "-T", "6", "https://www.cloudflare.com/cdn-cgi/trace")); r["proton"]["exit"] = m[1] if m else None
+    if now - mem.get("smart", 0) > 6 * 3600: r["smart"] = smart(); mem["smart"] = now
+    try: r["drives"] = {d["id"]: d.get("up") for d in json.load(open(MAP)).get("drives", [])}
+    except (OSError, ValueError): r["drives"] = None
+    mi = dict(re.findall(r"(\w+):\s+(\d+)", rd("/proc/meminfo") or "")); r["load"] = os.getloadavg()[0]; r["mem_free_mb"] = int(mi.get("MemAvailable", 0)) // 1024
+    r["temp"] = next((int(rd(z + "/temp") or 0) // 1000 for z in glob.glob("/sys/class/thermal/thermal_zone*") if rd(z + "/type") == "x86_pkg_temp"), None)
+    ps = [l.split("\t") for l in run("docker", "ps", "-a", "--format", "{{.Names}}\t{{.State}}\t{{.Status}}").splitlines()]
+    r["apps_bad"] = sorted(x[0] for x in ps if len(x) == 3 and (x[1] != "running" or "unhealthy" in x[2]) and not (off and x[0].startswith("proton"))) if ps else ["docker not answering"]
+    r["units_bad"] = [l.split()[0] for l in run("systemctl", "--failed", "--no-legend", "--plain").splitlines() if l.strip()]
+    return r
+def faults(r):
+    """What is wrong in one record, as short stable names"""
+    f = set(); L = r["link"]["use"]
+    if not L: f.add("server has no network")
+    for k, v in r["ping"].items():
+        if v is None or v[0] >= 50: f.add(NAMES.get(k, k) + " not answering")
+        elif v[0] >= 20: f.add(NAMES.get(k, k) + " losing packets")
+        elif v[2] and v[2] > (400 if k in DEV else 150): f.add(NAMES.get(k, k) + " slow")
+    if L == "wifi" and (r["link"].get("signal") or 0) < -70: f.add("weak Wi-Fi signal")
+    d = r.get("dns") or {}
+    if d and d["adguard"] is None: f.add("AdGuard DNS failing" if d["direct"] is not None else "all DNS failing")
+    if "camera" in DEV and r.get("camera_ms") is None: f.add("camera video port closed")
+    t = r.get("tailscale") or {}
+    if t.get("state") != "Running" or t.get("online") is False: f.add("server's Tailscale offline")
+    elif not t.get("exit_ok"): f.add("server exit node not approved")
+    p = r["proton"]
+    if not p.get("off"):
+        n = p.get("node") or {}
+        if n.get("state") != "Running" or n.get("online") is False: f.add("proton's Tailscale offline")
+        elif not n.get("exit_ok"): f.add("proton exit node not approved")
+        if "exit" in p and not p["exit"]: f.add("Proton VPN has no internet")
+    for k, v in (r.get("drives") or {}).items():
+        if v is False: f.add(k + " drive fault")
+    for k, s in (r.get("smart") or {}).items():
+        if s["ok"] is False or s["pending"] or s["uncorrectable"]: f.add(k + " failing health check")
+    if r["temp"] and r["temp"] >= 85: f.add("server very hot")
+    if r["mem_free_mb"] < 300: f.add("server low on memory")
+    return f | {"app: " + a for a in r["apps_bad"]} | {"service: " + u for u in r["units_bad"]}
+def snapshot(r, new):
+    """Evidence from the moment a fault starts. System messages only; the DNS log is left out because it names sites."""
+    with open(f"{DIR}/snap-{time.strftime('%Y%m%d-%H%M%S')}.txt", "w") as f:
+        f.write("New: " + ", ".join(sorted(new)) + "\n" + json.dumps(r) + "\n")
+        for c in (["ip", "-br", "addr"], ["ip", "route"], ["ip", "-4", "neigh", "show"], ["docker", "ps", "-a", "--format", "{{.Names}} {{.Status}}"], ["docker", "logs", "--since", "3m", "--tail", "60", "proton-vpn"],
+                  ["journalctl", "--since", "-4min", "--no-pager", "-n", "250", "-o", "short", "-k"], ["journalctl", "--since", "-4min", "--no-pager", "-n", "150", "-o", "short", "-u", "home-net", "-u", "home-map", "-u", "home-vpn", "-u", "docker"]):
+            f.write("\n$ " + " ".join(c) + "\n" + run(*c, t=20))
+    for old in sorted(glob.glob(DIR + "/snap-*.txt"))[:-80]: os.remove(old)
+def loop():
+    os.umask(0o027); pool = cf.ThreadPoolExecutor(12); mem = {}; before = set(); snapped = {}
+    while True:
+        t0 = time.monotonic()
+        try:
+            r = check(pool, mem); f = faults(r); r["faults"] = sorted(f)
+            with open(f"{DIR}/{time.strftime('%Y-%m-%d')}.jsonl", "a") as o: o.write(json.dumps(r, separators=(",", ":")) + "\n")
+            new = {x for x in f - before if time.time() - snapped.get(x, 0) > 1800 and not x.endswith("slow")}
+            if new: snapshot(r, new); snapped.update({x: time.time() for x in new}); print("Fault:", ", ".join(sorted(new)), flush=True)
+            before = f
+            for old in sorted(glob.glob(DIR + "/20*.jsonl"))[:-14]: os.remove(old)
+        except Exception as e: print("check failed:", type(e).__name__, e, flush=True)
+        time.sleep(max(5, 60 - (time.monotonic() - t0)))
+def report(hours):
+    since = time.time() - hours * 3600; R = []
+    for p in sorted(glob.glob(DIR + "/20*.jsonl")):
+        for l in open(p):
+            try: r = json.loads(l)
+            except ValueError: continue
+            if r["t"] >= since: R.append(r)
+    if not R: return print("Nothing logged in that time")
+    T = lambda t: dt.datetime.fromtimestamp(t).strftime("%a %d %b %H:%M"); span = (R[-1]["t"] - R[0]["t"]) / 60 + 1
+    print(f"{T(R[0]['t'])} to {T(R[-1]['t'])}: {len(R)} checks, {min(100, round(100 * len(R) / span))}% of minutes covered\n")
+    ev = {}
+    for i, r in enumerate(R):
+        for f in r["faults"]:
+            e = ev.setdefault(f, [])
+            if e and r["t"] - e[-1][1] <= 400 and (f in R[i - 1]["faults"] or "DNS" in f or "VPN" in f): e[-1][1] = r["t"]; e[-1][2].add(r["link"]["use"] or "none")
+            else: e.append([r["t"], r["t"], {r["link"]["use"] or "none"}])
+    print("FAULTS" if ev else "FAULTS: none")
+    for f, e in sorted(ev.items(), key=lambda x: -sum(b - a + 60 for a, b, _ in x[1])):
+        print(f"  {f}: {len(e)} time(s), about {round(sum(b - a + 60 for a, b, _ in e) / 60)} min in all")
+        for a, b, u in e[-6:]: print(f"      {T(a)}, {round((b - a) / 60) + 1} min, server on {'/'.join(sorted(u))}")
+        if len(e) > 6: print(f"      (last 6 of {len(e)} shown)")
+    print("\nPINGS                 lost    average   worst")
+    for k in R[-1]["ping"]:
+        v = [r["ping"][k] for r in R if r["ping"].get(k)]; a = [x[1] for x in v if x[1] is not None]; w = [x[2] for x in v if x[2] is not None]
+        if v: print(f"  {NAMES.get(k, k):18}{sum(x[0] for x in v) / len(v):6.1f}%  {sum(a) / len(a) if a else 0:6.0f} ms {max(w, default=0):6.0f} ms")
+    use = [r["link"]["use"] for r in R]; ch = [(R[i]["t"], use[i - 1], use[i]) for i in range(1, len(R)) if use[i] != use[i - 1]]
+    print("\nCONNECTION  " + ", ".join(f"{u or 'none'} {round(100 * use.count(u) / len(use))}%" for u in dict.fromkeys(use)) + f"; {len(ch)} change(s)")
+    for t, a, b in ch[-10:]: print(f"      {T(t)}: {a or 'none'} to {b or 'none'}")
+    cc = [r["link"]["changes"] for r in R if r["link"].get("changes") is not None]
+    if cc: print(f"      cable plugged/unplugged signals: {sum(max(0, b - a) for a, b in zip(cc, cc[1:]))}")
+    sg = [r["link"]["signal"] for r in R if r["link"].get("signal")]
+    if sg: print(f"      Wi-Fi signal {max(sg):.0f} to {min(sg):.0f} dBm")
+    for k in ("adguard", "direct"):
+        v = [r["dns"][k] for r in R if r.get("dns")]; g = sorted(x for x in v if x is not None)
+        if v: print(f"DNS {k:8} {len(v) - len(g)} of {len(v)} failed" + (f", typical {g[len(g) // 2]} ms" if g else ""))
+    way = {}
+    for r in R:
+        for n, d in (("server", r.get("tailscale")), ("proton", r["proton"].get("node"))):
+            for p, h in ((d or {}).get("active") or {}).items(): way.setdefault((p, n, h), []).append(r["t"])
+    if way: print("\nTAILSCALE DEVICES SEEN")
+    for (p, n, h), ts in sorted(way.items()): print(f"      {p} to {n}, {h}: {len(ts)} min, last {T(ts[-1])}")
+    print(f"\nSERVER  hottest {max((r['temp'] or 0) for r in R)} C, highest load {max(r['load'] for r in R):.1f}, least free memory {min(r['mem_free_mb'] for r in R)} MB")
+    s = next((r["smart"] for r in reversed(R) if r.get("smart")), None)
+    for k, v in (s or {}).items(): print(f"      {k}: health {'passed' if v['ok'] else 'FAILED' if v['ok'] is False else 'unknown'}, {v['temp']} C, bad sectors {v['moved'] if v['moved'] is not None else 'n/a'}" + (f", {v['life']}% life left" if v["life"] is not None else ""))
+    sn = [p for p in sorted(glob.glob(DIR + "/snap-*.txt")) if os.path.getmtime(p) >= since]
+    print(f"\n{len(sn)} snapshot(s) in {DIR}" + ("".join("\n      " + os.path.basename(p) + "  " + open(p).readline().strip()[5:120] for p in sn[-12:])))
+if __name__ == "__main__":
+    c = sys.argv[1] if len(sys.argv) > 1 else "report"
+    if c == "run": loop()
+    elif c == "once": r = check(cf.ThreadPoolExecutor(12), {}); print(json.dumps(r, indent=1)); print("faults:", sorted(faults(r)))
+    elif c == "report": report(float(sys.argv[2]) if len(sys.argv) > 2 else 24)
+    else: sys.exit(__doc__)

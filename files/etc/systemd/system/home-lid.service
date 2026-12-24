@@ -1,0 +1,9 @@
+[Unit]
+Description=Turn the home display on and off with the lid
+After=multi-user.target
+[Service]
+ExecStart=/usr/local/sbin/home-lid
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+[Unit]
+Description=Copy the system drive to the media drive
+After=srv-data.mount
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/backup-system
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=3h

@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>System · Home</title>
+<link rel="icon" href="/icon2.png">
+<link rel="stylesheet" href="/console.css">
+<style>
+ body{height:100svh;overflow:hidden;display:flex;flex-direction:column}
+ main{flex:1;min-height:0;width:100%;max-width:none;margin:0 auto;padding:clamp(.2rem,1vh,.9rem) 0 0;display:flex;flex-direction:column;gap:clamp(.3rem,1vh,.8rem)}
+ .rail{flex:none;margin:.25rem 0 .1rem}
+ /* readings on top: even 2x4 (phone) / 4x2 (wide) grid */
+ #readings{flex:1 1 auto;min-height:0;display:grid;gap:clamp(.5rem,1.1vw,1rem);grid-template-columns:1fr 1fr;grid-auto-rows:1fr}
+ @media(min-width:52rem){#readings{grid-template-columns:repeat(4,1fr)}}
+ .stat{container-type:size;position:relative;background:var(--surface);border:1px solid #ffffff12;border-radius:clamp(12px,1.3vmin,18px);padding:clamp(.6rem,1.9vh,1.5rem) clamp(.75rem,1.4vw,1.7rem);display:flex;flex-direction:column;justify-content:space-between;min-height:0;min-width:0;overflow:hidden}
+ .stat::after{content:"";position:absolute;left:0;right:0;top:0;height:2px;background:var(--sc,var(--azure));opacity:.55}
+ /* cqw/cqh = share of the card itself, so text always grows and shrinks with its card */
+ .stat .k{font-size:max(.68rem,min(8cqh,5.6cqw));line-height:1.2;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:700}
+ .stat .v{font-size:max(1.2rem,min(32cqh,20cqw));font-weight:600;line-height:1;letter-spacing:-.015em;white-space:nowrap}
+ .stat .v small{font-size:max(.7rem,.36em);font-weight:600;color:var(--muted);letter-spacing:0}
+ .stat .x{font-size:max(.7rem,min(8.5cqh,6cqw));color:var(--muted);line-height:1.2}
+ .meter{flex:none;height:max(4px,4cqh);border-radius:1em;background:#ffffff14;overflow:hidden}
+ .meter i{display:block;height:100%;border-radius:3px;background:var(--azure);transition:width .4s}
+ /* controls below */
+ .ctrls{flex:none;display:grid;gap:clamp(.5rem,1.1vw,1rem);grid-template-columns:repeat(3,1fr)}
+ .ctrl{position:relative;background:var(--surface);border:1px solid #ffffff12;border-radius:clamp(12px,1.2vmin,16px);padding:clamp(.65rem,1.5vh,1.25rem) clamp(.75rem,1.1vw,1.3rem);display:flex;flex-direction:column;gap:clamp(.3rem,.9vh,.6rem);overflow:hidden}
+ .ctrl::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--c,var(--azure));opacity:.9}
+ .ctrl h2{margin:0;font-size:clamp(.95rem,1.8vmin,1.3rem);font-weight:600;display:flex;align-items:center;gap:.5rem}
+ .ctrl h2 svg{width:1.2rem;height:1.2rem;color:var(--c,var(--azure));flex:none}
+ .ctrl h2 .pill{margin-left:auto}
+ .ctrl p{margin:0;color:var(--muted);font-size:clamp(.76rem,1.35vmin,1rem);line-height:1.42}
+ .pill{font-size:.64rem;font-weight:700;letter-spacing:.05em;text-transform:uppercase;padding:.14rem .5rem;border-radius:2em;display:inline-flex;align-items:center;gap:.4em}
+ .pill.on{color:var(--mint);background:#39d9a61a}
+ .pill.off{color:var(--coral);background:#ff7a6b1a}
+ .pill i{width:.45rem;height:.45rem;border-radius:50%;background:currentColor}
+ .btn{appearance:none;border:0;border-radius:10px;font:inherit;font-weight:600;font-size:clamp(.88rem,1.55vmin,1.1rem);padding:clamp(.55rem,1.2vh,.9rem) 1rem;cursor:pointer;color:#071019;transition:filter .15s,transform .04s;margin-top:auto}
+ .btn:hover{filter:brightness(1.07)}
+ .btn:active{transform:translateY(1px)}
+ .btn:focus-visible{outline:2px solid var(--text);outline-offset:2px}
+ .btn.calm{background:var(--azure)} .btn.warn{background:var(--amber)} .btn.danger{background:var(--coral)}
+ .btn.ghost{background:transparent;color:var(--text);border:1px solid #ffffff2e}
+ @media(max-width:46rem){
+  .ctrls{grid-template-columns:1fr 1fr 1fr}
+  .ctrl p{display:none}
+  .ctrl h2{font-size:.82rem;flex-wrap:wrap;gap:.3rem}
+  #readings{gap:.5rem}
+ }
+ @media(max-width:46rem) and (max-height:720px){.stat{padding:.45rem .7rem}.stat .x{line-height:1.1}}
+ @media(max-height:560px){ .rail{display:none} .ctrl p{display:none} }
+ /* brightness + volume */
+ .levels{flex:none;display:grid;gap:clamp(.5rem,1.1vw,1rem);grid-template-columns:1fr 1fr}
+ .level{display:flex;align-items:center;gap:clamp(.4rem,1vw,1rem);min-width:0;height:clamp(44px,6.4vh,72px);padding:0 clamp(.6rem,1.2vw,1.3rem);background:var(--surface);border:1px solid #ffffff12;border-radius:clamp(12px,1.2vmin,16px)}
+ .level svg{width:clamp(1.2rem,2.4vmin,1.7rem);height:clamp(1.2rem,2.4vmin,1.7rem);flex:none;color:var(--c)}
+ .level button{all:unset;display:grid;place-items:center;flex:none;width:40px;height:40px;margin:0 -8px;border-radius:50%;cursor:pointer}
+ .level button:focus-visible{outline:2px solid var(--text)}
+ .level output{flex:none;width:3.1em;text-align:right;font-weight:600;font-size:clamp(.82rem,1.8vmin,1.25rem)}
+ .level input{appearance:none;-webkit-appearance:none;flex:1;min-width:0;height:40px;margin:0;background:none;cursor:pointer;touch-action:none}
+ .level input::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:linear-gradient(90deg,var(--c) var(--p,0%),#ffffff1c var(--p,0%))}
+ .level input::-moz-range-track{height:8px;border-radius:4px;background:linear-gradient(90deg,var(--c) var(--p,0%),#ffffff1c var(--p,0%))}
+ .level input::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;margin-top:-8px;border-radius:50%;background:#fff}
+ .level input::-moz-range-thumb{width:24px;height:24px;border:0;border-radius:50%;background:#fff}
+ .level input:focus-visible{outline:2px solid var(--text);outline-offset:-4px;border-radius:10px}
+ .level.off{opacity:.45}
+ @media(max-width:46rem) and (max-height:720px){.rail{display:none}}
+ #chg,#term{order:1}#chg{color:inherit;font:inherit;cursor:pointer}#tybox[hidden],#go[hidden]{display:none}
+ @media(max-width:46rem){#state{display:none}#chg{margin-left:auto}#chg span,#term span{display:none}#chg svg,#term svg{height:1.35em}}
+ @media (min-width:52rem) and (min-height:68rem) and (orientation:portrait){
+  #readings{grid-template-columns:1fr 1fr}
+  .ctrl p{font-size:.86rem}.btn{font-size:1rem}.pill{font-size:.7rem}
+ }
+ /* modal */
+ #ov{position:fixed;inset:0;background:#040812cc;backdrop-filter:blur(3px);display:none;align-items:center;justify-content:center;padding:1.2rem;z-index:9}
+ #ov.show{display:flex}
+ .modal{width:100%;max-width:27rem;background:var(--surface);border:1px solid #ffffff1c;border-radius:16px;padding:1.3rem 1.3rem 1.15rem;box-shadow:0 24px 70px #000a}
+ .modal h3{margin:0 0 .5rem;font-size:1.18rem;font-weight:600}
+ .modal p{margin:0;color:var(--muted);font-size:.93rem;line-height:1.55}
+ .modal{max-height:calc(100dvh - 1rem);overflow:auto}@media(max-height:420px){.modal{padding:.8rem 1.1rem}#ov .type input{padding:.35rem .7rem}#ov .type,#ov label{margin-top:.3rem!important;margin-bottom:.15rem}#ov .modrow{margin-top:.5rem}#ov #mp{font-size:.8rem;margin:.1rem 0}}
+ .type{margin-top:.95rem}
+ .type label{display:block;font-size:.82rem;color:var(--dim);margin-bottom:.35rem}
+ .type input{width:100%;box-sizing:border-box;background:#0b1320;border:1px solid #ffffff22;border-radius:10px;color:var(--text);font:inherit;font-weight:700;letter-spacing:.14em;padding:.6rem .8rem}
+ .type input{-webkit-text-security:disc;letter-spacing:.1em}
+ #err{color:var(--coral);min-height:1.4em;margin-top:.5rem}
+ .btn:disabled{opacity:.4;cursor:default}
+ .modrow{display:flex;gap:.6rem;margin-top:1.15rem}
+ .modrow .btn{flex:1;margin-top:0}
+ #done{position:fixed;inset:0;background:var(--bg);display:none;flex-direction:column;align-items:center;justify-content:center;gap:1rem;text-align:center;padding:2rem;z-index:20}
+ #done.show{display:flex}
+ #done .big{font-size:1.4rem;font-weight:600}
+ #done p{color:var(--muted);max-width:32ch;margin:0;line-height:1.55}
+ #spin{width:2.4rem;height:2.4rem;border-radius:50%;border:3px solid #ffffff22;border-top-color:var(--azure);animation:sp 1s linear infinite}
+ @keyframes sp{to{transform:rotate(360deg)}}
+</style>
+</head><body>
+<div id="bgfx"></div>
+<header class="topbar">
+ <a class="home" href="/home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Home</a>
+ <h1 class="pagetitle">System</h1>
+ <button class="home" id="chg" type="button" aria-label="Change password"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg><span>Password</span></button>
+ <a class="home" id="term" aria-label="Terminal" href="/terminal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l6 6-6 6"/><path d="M13 18h7"/></svg><span>Terminal</span></a>
+ <div id="state" class="statusline">Checking…</div>
+</header>
+<main>
+ <div class="rail">Readings</div>
+ <section id="readings"></section>
+ <div class="rail">Controls</div>
+ <section class="levels">
+  <div class="level" id="lb" style="--c:var(--amber)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M5 19l1.4-1.4M17.6 6.4L19 5"/></svg><input id="bri" type="range" min="5" max="100" step="1" aria-label="Server screen brightness"><output id="brio">—</output></div>
+  <div class="level" id="lv" style="--c:var(--azure)"><button id="mute" type="button" aria-label="Mute server speakers" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9z"/><path id="waves" d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12"/></svg></button><input id="vol" type="range" min="0" max="100" step="1" aria-label="Server speaker volume"><output id="volo">—</output></div>
+ </section>
+ <section class="ctrls">
+  <div class="ctrl" style="--c:var(--mint)">
+   <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/></svg>Firewall<span id="fwpill" class="pill off"><i></i><span id="fwtxt">—</span></span></h2>
+   <p>Blocks other devices from reaching the server's internal services. Apps and the dashboard keep working.</p>
+   <button id="fwbtn" class="btn calm" type="button">—</button>
+  </div>
+  <div class="ctrl" style="--c:var(--amber)">
+   <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 11-3-6.7"/><path d="M21 4v5h-5"/></svg>Restart</h2>
+   <p>Reboots the server. Home filtering and the dashboard blink out for a minute or two, then return.</p>
+   <button id="rbtn" class="btn warn" type="button">Restart server</button>
+  </div>
+  <div class="ctrl" style="--c:var(--coral)">
+   <h2><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9"/><path d="M6.5 7a8 8 0 1011 0"/></svg>Shut down</h2>
+   <p>Powers off fully. Needs a press of the laptop's power button to come back — DNS stays down until then.</p>
+   <button id="sbtn" class="btn danger" type="button">Shut down</button>
+  </div>
+ </section>
+</main>
+
+<div id="ov"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="mt">
+ <h3 id="mt"></h3><p id="mp"></p>
+ <div class="type" id="tybox"><label id="tylab" for="tyin"></label>
+  <div id="oldpin" hidden><input id="typin" inputmode="numeric" autocomplete="off" maxlength="12"><label for="tyin" style="margin-top:.7rem">New password (8 characters or more)</label></div>
+  <input id="tyin" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64">
+  <div id="again" hidden><label for="tyin2" style="margin-top:.7rem">Type it again</label><input id="tyin2" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64"></div>
+  <p id="err" role="alert"></p></div>
+ <div class="modrow"><button id="cancel" class="btn ghost" type="button">Cancel</button>
+  <button id="go" class="btn" type="button"></button></div>
+</div></div>
+<div id="done"><div id="spin"></div><div class="big" id="dbig"></div><p id="dp"></p></div>
+<script>
+const $=i=>document.getElementById(i);
+function fmtup(s){if(s==null)return"—";s=+s;const d=s/86400|0,h=s%86400/3600|0,m=s%3600/60|0;return d?d+"d "+h+"h":h?h+"h "+m+"m":m+"m";}
+function cap(s){return s?s.charAt(0).toUpperCase()+s.slice(1):s;}
+function pct(a,b){return b?Math.round(a/b*100):0;}
+function mcol(p){return p>88?'var(--coral)':p>72?'var(--amber)':'var(--azure)';}
+function tile(k,v,x,meter,sc){
+ return `<div class="stat"${sc?` style="--sc:${sc}"`:""}><span class="k">${k}</span><div class="v">${v}</div>`+
+  (x?`<div class="x">${x}</div>`:"")+
+  (meter!=null?`<div class="meter"><i style="width:${Math.max(2,Math.min(100,meter))}%;background:${mcol(meter)}"></i></div>`:"")+
+  `</div>`;
+}
+let FW=null;
+function renderStats(r){
+ const fresh = r && (Date.now()/1000 - r.time <= 600);
+ if(!fresh) r={};
+ const t=r.temp, tc=t==null?"":`color:${t<=60?'var(--mint)':t<=75?'var(--amber)':'var(--coral)'}`;
+ const tsc=t==null?'var(--azure)':(t<=60?'var(--mint)':t<=75?'var(--amber)':'var(--coral)');
+ const rp=r.ram_used!=null?pct(r.ram_used,r.ram_total):null;
+ const dp=r.data_total!=null?pct(r.data_used,r.data_total):null;
+ const net=r.down!=null?`${r.down}<small> \u2193  </small>${r.up}<small> \u2191</small>`:"\u2014";
+ const netx=r.down!=null?["Mbps", r.vpn?(r.vpn==="off"?"VPN off":cap(r.vpn)+" VPN"):null, r.devices!=null?r.devices+" on Tailscale":null].filter(Boolean).join(" \u00b7 "):"";
+ const tiles=[
+  tile("CPU temp", t!=null?`<span style="${tc}">${t}\u00b0</span>`:"\u2014", r.load!=null?"load "+r.load:"", null, tsc),
+  tile("Memory", r.ram_used!=null?`${r.ram_used}<small> / ${r.ram_total} GB</small>`:"\u2014", rp!=null?rp+"% in use":"", rp, 'var(--violet)'),
+  tile("Uptime", fmtup(r.uptime), updText(), null, 'var(--azure)'),
+  tile("System disk", r.free_gb!=null?`${r.free_gb}<small> GB</small>`:"\u2014", bakText(), null, 'var(--azure)'),
+  tile("Media drive", r.data_total!=null?`${r.data_used}<small> / ${r.data_total} GB</small>`:"\u2014", dp!=null?(r.data_total-r.data_used)+" GB free":"", dp, 'var(--violet)'),
+  tile("Internet", net, netx, null, 'var(--cyan)'),
+  tile("Monitors", r.checks!=null?`${r.checks_up}<small> / ${r.checks} up</small>`:"\u2014", "services watched", null, 'var(--mint)'),
+  tile("Ad blocking", r.blocked!=null?r.blocked.toLocaleString():"\u2014", r.lookups!=null?"of "+r.lookups.toLocaleString()+" lookups":"", null, 'var(--mint)')
+ ];
+ $("readings").innerHTML=tiles.join("");
+ const sp=[];if(FW!=null)sp.push(FW?"Firewall on":"Firewall off");if(r.uptime)sp.push("up "+fmtup(r.uptime));$("state").textContent=sp.join(" \u00b7 ")||"System";
+}
+let UPD=null;
+let BAK=null;
+function bakText(){if(!BAK)return "free on boot drive";if(!BAK.ok)return '<span style="color:var(--coral)">backup failed</span>';
+ if(BAK.near)return `<span style="color:var(--amber)">backups ${BAK.gb} of ${BAK.limit} GB</span>`;
+ const d=new Date(BAK.time*1e3).toLocaleDateString([],{day:"numeric",month:"short"});return Date.now()/1e3-BAK.time>3*86400?`<span style="color:var(--amber)">last backup ${d}</span>`:"free, backed up "+d;}
+function updText(){if(!UPD)return "since last boot";if(UPD.failed.length)return `<span style="color:var(--coral)">update failed: ${UPD.failed.join(", ")}</span>`;
+ if(Date.now()/1e3-UPD.time>16*86400)return '<span style="color:var(--amber)">apps not updated lately</span>';
+ return "apps checked "+new Date(UPD.time*1e3).toLocaleDateString([],{day:"numeric",month:"short"});}
+async function loadStats(){try{const b=await(await fetch("/backup.json",{cache:"no-store"})).json();if("ok" in b)BAK=b;}catch(e){}try{const u=await(await fetch("/updates.json",{cache:"no-store"})).json();if(u.time)UPD=u;}catch(e){} try{ const r=await fetch("/readings.json",{cache:"no-store"}); renderStats(await r.json()); }catch(e){ renderStats(null); } }
+async function refresh(){
+ try{ const r=await fetch("/up/system",{cache:"no-store"}); const d=await r.json();
+  FW=d.firewall==="on";pinSet=d.pinSet;passSet=d.passwordSet;
+  $("fwpill").className="pill "+(FW?"on":"off"); $("fwtxt").textContent=FW?"On":"Off";
+  $("fwbtn").textContent=FW?"Turn firewall off":"Turn firewall on";
+  $("fwbtn").className="btn "+(FW?"ghost":"calm");
+ }catch(e){ $("state").textContent="Can't reach server"; }
+}
+let ACT=null,CREATE=false,CHANGE=false,pinSet=true,passSet=true;
+function openModal(o){ACT=o;CHANGE=!!o.change&&passSet;CREATE=!passSet||CHANGE;const c=CREATE,p=c&&(CHANGE||pinSet);
+ $("mt").textContent=CHANGE?o.title:c?"Create a System password":o.title;$("mp").textContent=CHANGE?o.msg:c?"You set it once. The Cameras, VPN and System pages all use it. Your PIN will only unlock the laptop\u2019s screen.":o.msg;
+ $("typin").inputMode=CHANGE?"text":"numeric";$("typin").maxLength=CHANGE?200:12;$("tylab").textContent=CHANGE?"Server login password":p?"Current System PIN":c?"New password (8 characters or more)":"System password";$("tylab").htmlFor=p?"typin":"tyin";$("oldpin").hidden=!p;$("again").hidden=!c;$("typin").value=$("tyin").value=$("tyin2").value=$("err").textContent="";
+ $("tybox").hidden=$("go").hidden=false;$("cancel").textContent="Cancel";$("go").textContent=CHANGE?o.go:c?"Create password":o.go;$("go").className="btn "+(c?"calm":o.cls);
+ $("ov").classList.add("show");ready();$(p?"typin":"tyin").focus();}
+function ready(){const p=$("tyin").value;$("go").disabled=CREATE?!(p.length>7&&p===$("tyin2").value&&(CHANGE?$("typin").value:!pinSet||/^[0-9]{6,12}$/.test($("typin").value))):!p;}
+function closeModal(){$("ov").classList.remove("show");$("typin").value=$("tyin").value=$("tyin2").value="";ACT=null;}
+$("cancel").onclick=closeModal;
+$("ov").onclick=e=>{if(e.target===$("ov"))closeModal();};
+$("typin").oninput=$("tyin").oninput=$("tyin2").oninput=()=>{$("err").textContent="";ready();};
+$("ov").onkeydown=e=>{if(e.key==="Escape")closeModal();if(e.key==="Enter"&&e.target.tagName==="INPUT"&&!$("go").disabled)$("go").click();};
+async function post(path,body){return fetch("/api/system"+path,{method:"POST",headers:{"X-Home":"1","Content-Type":"application/json"},body:body?JSON.stringify(body):"{}"});}
+$("go").onclick=async()=>{const o=ACT,password=$("tyin").value,pin=$("typin").value;if(!o)return;$("go").disabled=true;
+ try{const r=await post(CREATE?"/password":o.path,CHANGE?{password,login:pin}:CREATE?{password,pin}:{...o.body,password}),d=await r.json();
+  if(!r.ok){$("err").textContent=d.error||"That didn't work";if(CREATE&&r.status!==409){$("typin").value="";$("typin").focus();return;}$("tyin").value=$("tyin2").value="";$("tyin").focus();if(r.status===409)refresh();return;}
+  if(CHANGE||CREATE&&o.change){closeModal();ACT=o;passSet=true;$("mt").textContent="Password saved";$("mp").textContent="Use it on the System, VPN and Cameras pages. Every device has to sign in to the cameras again.";$("tybox").hidden=$("go").hidden=true;$("cancel").textContent="Done";$("ov").classList.add("show");$("cancel").focus();return;}
+  if(CREATE){passSet=true;openModal(o);return;}
+  closeModal();o.done();}
+ catch(e){$("err").textContent="Can't reach the server";ready();}};
+function showDone(big,p,spin){$("spin").style.display=spin?"":"none";$("dbig").textContent=big;$("dp").textContent=p;$("done").classList.add("show");}
+async function waitBack(){try{const r=await fetch("/up/system",{cache:"no-store"});if(r.ok){location.href="/home";return;}}catch(e){}setTimeout(waitBack,5000);}
+$("fwbtn").onclick=()=>openModal(FW?{title:"Turn the firewall off?",msg:"Devices on your Wi\u2011Fi could then reach the server's internal services. It turns itself back on when the server restarts.",go:"Turn off",cls:"danger",path:"/firewall",body:{on:false},done:refresh}
+ :{title:"Turn the firewall on?",msg:"Your apps and the dashboard keep working.",go:"Turn on",cls:"calm",path:"/firewall",body:{on:true},done:refresh});
+$("chg").onclick=()=>openModal({change:true,title:"Change the System password",msg:"Your server login password is the one for your account on the laptop itself, also used for sudo.",go:"Change password",cls:"calm"});
+$("rbtn").onclick=()=>openModal({title:"Restart the server?",msg:"The internet at home may drop for a minute or two. Everything comes back on its own.",go:"Restart",cls:"warn",path:"/reboot",done(){showDone("Restarting\u2026","The dashboard will be back in a minute or two. This page reconnects on its own.",true);setTimeout(waitBack,20000);}});
+$("sbtn").onclick=()=>openModal({title:"Shut the server down?",msg:"It stays off until someone presses the laptop's power button. Ad\u2011blocking stops until then.",go:"Shut down",cls:"danger",path:"/poweroff",done(){showDone("Shutting down","Press the laptop's power button to turn it back on.",false);}});
+/* brightness + volume: sliders follow the laptop's own keys too */
+let touched=0,busy=false,next=null,muted=false;
+function showLevels(d){
+ const b=d.brightness,v=d.volume;muted=d.muted;
+ $("lb").classList.toggle("off",b==null);$("lv").classList.toggle("off",v==null);$("bri").disabled=b==null;$("vol").disabled=$("mute").disabled=v==null;
+ if(b!=null){$("bri").value=b;$("bri").style.setProperty("--p",(b-5)/.95+"%");$("brio").textContent=b+"%";}
+ if(v!=null){$("vol").value=v;$("vol").style.setProperty("--p",(muted?0:v)+"%");$("volo").textContent=muted?"Muted":v+"%";}
+ $("mute").setAttribute("aria-pressed",muted);$("waves").setAttribute("d",muted?"M17 9.5l5 5M22 9.5l-5 5":"M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12");
+}
+async function sendLevels(p){touched=Date.now();next={...next,...p};if(busy)return;busy=true;
+ try{while(next){const q=next;next=null;const r=await post("/levels",q);if(!r.ok)throw 0;const d=await r.json();if(!next)showLevels(d);touched=Date.now();}}
+ catch(e){next=null;touched=0;}busy=false;}
+async function loadLevels(){if(document.hidden||busy||Date.now()-touched<1500)return;try{const r=await fetch("/api/system/levels",{cache:"no-store"});if(r.ok&&!busy&&Date.now()-touched>=1500)showLevels(await r.json());}catch(e){}}
+$("bri").oninput=e=>{const b=+e.target.value;e.target.style.setProperty("--p",(b-5)/.95+"%");$("brio").textContent=b+"%";sendLevels({brightness:b});};
+$("vol").oninput=e=>{const v=+e.target.value;e.target.style.setProperty("--p",v+"%");$("volo").textContent=v+"%";sendLevels({volume:v});};
+$("mute").onclick=()=>sendLevels({muted:!muted});
+loadLevels();setInterval(loadLevels,1500);
+refresh().then(loadStats);
+setInterval(()=>{if(!$("done").classList.contains("show")){refresh().then(loadStats);}},15000);
+</script>
+</body></html>

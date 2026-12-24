@@ -1,41 +1,31 @@
 <!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Terminal · Home</title><link rel="icon" href="/icon2.png"><link rel="stylesheet" href="/console.css">
+<title>Terminal</title><link rel="icon" href="/icon2.png"><link rel="stylesheet" href="/hub.css">
 <style>
- body{height:100svh;overflow:hidden}
- main{gap:clamp(.6rem,1.6vh,1.3rem)}
- .cmd{flex:none;display:flex;align-items:center;gap:1rem;padding:clamp(.8rem,2.6vh,2rem) clamp(.9rem,2vw,2rem);background:#05080d;border:1px solid var(--line2);border-radius:16px}
- .cmd code{flex:1;min-width:0;font:600 clamp(1rem,min(3.6vw,4.4vh),2.6rem)/1.25 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
- .cmd code::before{content:"$ ";color:var(--mint)}
- button{flex:none;min-height:44px;padding:0 1.3em;border:0;border-radius:11px;background:var(--azure);color:#071019;font:inherit;font-weight:700;font-size:clamp(.95rem,2vmin,1.3rem);cursor:pointer}
- .ways{flex:1;min-height:0;display:grid;grid-template-columns:repeat(3,1fr);gap:clamp(.6rem,1.1vw,1rem)}
- .way{min-width:0;min-height:0;overflow:hidden;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:clamp(.75rem,3vh,2.4rem) clamp(.9rem,1.8vw,2.4rem);display:flex;flex-direction:column}
- h2{margin:0 0 .5em;font-size:clamp(1.05rem,4.2vmin,2.9rem);line-height:1.15;font-weight:700}
- ol,p{margin:0;color:#b9c5d9;font-size:clamp(.88rem,min(3.2vh,1.8vw),2.1rem);line-height:1.35}
- ol{padding-left:1.3em;flex:1;display:flex;flex-direction:column;justify-content:space-evenly}li+li{margin-top:clamp(.15rem,1vh,.7rem)}li::marker{color:var(--dim);font-weight:700}
- b{color:var(--text);font-weight:700}a{color:var(--azure)}
- .foot{flex:none;color:var(--muted);font-size:clamp(.82rem,1.9vmin,1.2rem)}
- @media(max-width:52rem){.ways{grid-template-columns:1fr;grid-auto-rows:1fr}ol,p{font-size:clamp(.88rem,2.2vmin,1.3rem)}.cmd code{font-size:min(3.4vw,1.7rem);white-space:nowrap}.cmd code::before{content:none}.statusline{display:none}.cmd{gap:.7rem}}
- @media(max-width:52rem) and (max-height:720px){.rail{display:none}h2{margin-bottom:.2em}.way{padding:.5rem .8rem}ol,p{font-size:.82rem;line-height:1.3}main{gap:.5rem}.ways{gap:.5rem}}
-</style></head><body>
-<div id="bgfx"></div>
+.cmd{flex:none;display:flex;align-items:center;gap:1rem;padding:clamp(.8rem,2.4vh,1.6rem) clamp(1rem,2vw,1.8rem)}.cmd code{flex:1;min-width:0;font:600 clamp(1rem,min(3.4vw,4.2vh),2.3rem)/1.25 ui-monospace,HubMono,Menlo,monospace;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}.cmd code::before{content:"$ ";color:var(--good)}
+.ways{flex:1;min-height:0;display:grid;grid-template-columns:repeat(3,1fr);gap:.8rem}.way{min-width:0;min-height:0;overflow:hidden;padding:clamp(.75rem,3vh,2.2rem) clamp(1rem,1.8vw,2.2rem);display:flex;flex-direction:column}
+h2{margin:0 0 .5em;font-size:clamp(1.05rem,3.6vmin,2.4rem);line-height:1.15;font-weight:700}ol{margin:0;color:var(--ink2);font-size:clamp(.88rem,min(3vh,1.6vw),1.8rem);line-height:1.35;padding-left:1.3em;flex:1;display:flex;flex-direction:column;justify-content:space-evenly}li+li{margin-top:clamp(.15rem,1vh,.7rem)}li::marker{color:var(--ink3);font-weight:700}.way b{color:var(--ink);font-weight:650}.way a{color:var(--a)}
+.foot{flex:none;color:var(--ob2);font-size:clamp(.82rem,1.9vmin,1.1rem)}
+@media(max-width:52rem){.ways{grid-template-columns:1fr;grid-auto-rows:1fr}ol{font-size:clamp(.88rem,2.2vmin,1.3rem)}.cmd code{font-size:min(3.4vw,1.7rem);white-space:nowrap}.cmd code::before{content:none}.cmd{gap:.7rem}}
+@media(max-width:52rem) and (max-height:720px){h2{margin-bottom:.2em}.way{padding:.5rem .9rem}ol{font-size:.82rem;line-height:1.3}.page main,.ways{gap:.5rem}}@media(max-height:480px){.ways{grid-template-columns:repeat(3,1fr);grid-auto-rows:auto}.way{padding:.6rem .8rem}ol{font-size:.8rem;line-height:1.25}.cmd{padding:.4rem 1rem}h2{font-size:1rem;margin-bottom:.2em}.foot{display:none}}@media(max-width:22.5rem){.foot{display:none}.cmd{padding:.35rem .8rem}.cmd code{font-size:min(2.75vw,1rem)}h2{font-size:.95rem;margin-bottom:.1em}.way{padding:.4rem .8rem;border-radius:1.2rem}ol{font-size:.76rem;line-height:1.22}li+li{margin-top:.1rem}}
+</style></head><body class="page">
+<div id="bg"></div>
 <header class="topbar">
- <a class="home" href="/home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Home</a>
+ <a class="pill" href="/home">Home</a>
  <h1 class="pagetitle">Terminal</h1><div class="statusline">Works at home and away</div>
 </header>
 <main>
- <div class="cmd"><code id="c">ssh @@OWNER@@@@@TS_IP@@</code><button id="copy" type="button">Copy</button></div>
- <div class="rail">Connect from</div>
+ <div class="cmd card"><code id="c">ssh @@OWNER@@@@@TS_IP@@</code><button class="bt p" id="copy" type="button">Copy</button></div>
  <section class="ways">
-  <div class="way"><h2>A computer</h2><ol><li>Install <b>Tailscale</b> and sign in with your account.</li><li>Open <b>Terminal</b> (on Windows, PowerShell).</li><li>Paste the command above and press Enter.</li></ol></div>
-  <div class="way"><h2>A phone</h2><ol><li>Turn on <b>Tailscale</b>.</li><li>Get an SSH app, such as <b>Termius</b>.</li><li>Add host <b>@@TS_IP@@</b> with username <b>@@OWNER@@</b>. Leave the password empty.</li></ol></div>
-  <div class="way"><h2>Just a browser</h2><ol><li>Open <span id="adm"><a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener">Tailscale’s machine list</a></span> and sign in.</li><li>Find <b>@@NAME@@</b> and open its <b>…</b> menu.</li><li>Choose <b>SSH to machine</b>, then enter <b>@@OWNER@@</b>.</li></ol></div>
+  <div class="way card"><h2>A computer</h2><ol><li>Install <b>Tailscale</b> and sign in with your account.</li><li>Open <b>Terminal</b> (on Windows, PowerShell).</li><li>Paste the command above and press Enter.</li></ol></div>
+  <div class="way card"><h2>A phone</h2><ol><li>Turn on <b>Tailscale</b>.</li><li>Get an SSH app, such as <b>Termius</b>.</li><li>Add host <b>@@TS_IP@@</b> with username <b>@@OWNER@@</b>. Leave the password empty.</li></ol></div>
+  <div class="way card"><h2>Just a browser</h2><ol><li>Open <span id="adm"><a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener">Tailscale’s machine list</a></span> and sign in.</li><li>Find <b>@@NAME@@</b> and open its <b>…</b> menu.</li><li>Choose <b>SSH to machine</b>, then enter <b>@@OWNER@@</b>.</li></ol></div>
  </section>
  <div class="foot">If it shows a link, open it and approve with your Tailscale account.</div>
 </main>
-<script>
-const $=i=>document.getElementById(i);
+<script src="/hub.js"></script><script>
+
 $('copy').onclick=async()=>{const t=$('c').textContent;let ok=false;
  try{await navigator.clipboard.writeText(t);ok=true}catch{const a=document.createElement('textarea');a.value=t;a.style.cssText='position:fixed;opacity:0';document.body.append(a);a.select();a.setSelectionRange(0,t.length);ok=document.execCommand('copy');a.remove()}
  $('copy').textContent=ok?'Copied':'Select it';setTimeout(()=>$('copy').textContent='Copy',1600)};

@@ -70,7 +70,7 @@ def pick(ids, on):
     if on:
         for i in ids: jobs.put((0, "big", i))
 
-# ---- weather (Open-Meteo, no account). Nothing is sent while it is off ----
+# ---- weather (Open-Meteo, no account). The classic page's own weather: nothing is sent for it while it is off ----
 wx = load("weather.json", {"on": False, "place": None}); now_wx = None; poke = threading.Event()
 def get(host, path, **q):
     r = urllib.request.Request(f"https://{host}{path}?" + urllib.parse.urlencode(q), headers={"User-Agent": "home-dashboard"})
@@ -92,6 +92,33 @@ def weather():
                 if wx.get("place") == p: now_wx = got
             except Exception as e: print("weather:", type(e).__name__, flush=True); wait = 300
         poke.wait(wait); poke.clear()
+# Forecast for the weather widgets: hours and days, for the home city or another one. No on switch: it is asked for only while a widget is on the screen, and kept for 30 minutes.
+fc = {}; fc_lock = threading.Lock(); fc_asks = []
+def forecast(lat, lon):
+    global fc_asks
+    with fc_lock:
+        k = (lat, lon); t = time.monotonic(); have = fc.get(k)
+        if have and t - have[0] < (1800 if have[1] else 300): return have[1]
+        fc_asks = [x for x in fc_asks if t - x < 3600]
+        if len(fc_asks) >= 60: return have and have[1]
+        fc_asks.append(t); got = None
+        try:
+            at = {"latitude": lat, "longitude": lon, "timezone": "auto"}
+            d = get("api.open-meteo.com", "/v1/forecast", current="temperature_2m,weather_code", hourly="temperature_2m", daily="temperature_2m_max,temperature_2m_min,precipitation_probability_max", forecast_days=5, **at)
+            try: aqi = round(get("air-quality-api.open-meteo.com", "/v1/air-quality", current="us_aqi", **at)["current"]["us_aqi"])
+            except Exception as e: aqi = None; print("air:", type(e).__name__, flush=True)
+            h, day, code = d["hourly"], d["daily"], d["current"]["weather_code"]
+            after = [(x[11:16], round(v)) for x, v in zip(h["time"], h["temperature_2m"]) if x > d["current"]["time"] and v is not None]
+            got = {"temp": round(d["current"]["temperature_2m"]), "sky": next((n for c, n in SKY if code in c), ""), "aqi": aqi, "rain": day["precipitation_probability_max"][0],
+                   "hours": after[1:11:2], "days": [[a, round(b), round(c)] for a, b, c in zip(day["time"], day["temperature_2m_max"], day["temperature_2m_min"])]}
+        except Exception as e: print("forecast:", type(e).__name__, flush=True)
+        while len(fc) >= 12 and k not in fc: del fc[min(fc, key=lambda x: fc[x][0])]
+        fc[k] = (t, got); return got
+def places_ok(a):   # {"12x6": [page, x, y]}
+    return isinstance(a, dict) and len(a) <= 6 and all(re.fullmatch(r"[0-9]{1,2}x[0-9]{1,2}", k) and isinstance(p, list) and len(p) == 3 and all(type(n) is int and 0 <= n < 60 for n in p) for k, p in a.items())
+def layout_ok(v):
+    """A saved home page layout: only short names, sizes and simple choices."""
+    return isinstance(v, list) and 0 < len(v) <= 60 and all(isinstance(i, dict) and set(i) <= {"k", "z", "o", "at"} and re.fullmatch(r"[a-z]{1,12}\.[a-z0-9]{1,20}", str(i.get("k"))) and i.get("z") in ("I", "S", "M", "L") and isinstance(i.get("o", {}), dict) and places_ok(i.get("at", {})) for i in v)
 def weather_out():
     fresh = now_wx if wx["on"] and now_wx and time.time() - now_wx["time"] < 3 * 3600 else None
     return {"on": wx["on"], "place": (wx.get("place") or {}).get("name"), "now": fresh}
@@ -181,9 +208,18 @@ class H(http.server.BaseHTTPRequestHandler):
         if p == "/health": return self.out(200, {"ok": True})
         if p == "/home": return self.out(200, {"weather": weather_out(), "board": next_up()})
         if p == "/board": return self.out(200, {"items": board_out()})
+        if p == "/layout": return self.out(200, {"items": load("layout.json", None)})
+        if p == "/forecast":
+            q = urllib.parse.parse_qs(u.query); home = wx.get("place")
+            if not ("lat" in q or home): return self.out(200, {"place": None, "now": None})
+            try:
+                lat, lon = (round(float(q["lat"][0]), 2), round(float(q["lon"][0]), 2)) if "lat" in q else (home["lat"], home["lon"])
+                if not (-90 <= lat <= 90 and -180 <= lon <= 180): raise ValueError
+            except (KeyError, ValueError): return self.out(400, {"error": "Bad request"})
+            return self.out(200, {"place": home and home["name"], "now": forecast(lat, lon)})
         if p == "/city":
             q = urllib.parse.parse_qs(u.query).get("q", [""])[0].strip()[:60]
-            if not wx["on"] or len(q) < 2: return self.out(400, {"error": "Type a city"})
+            if len(q) < 2: return self.out(400, {"error": "Type a city"})
             try: r = cities(q)
             except Exception: return self.out(502, {"error": "Can\u2019t reach the weather service"})
             return self.out(429, {"error": "Too many searches. Wait a minute."}) if r is None else self.out(200, {"cities": r})
@@ -214,6 +250,10 @@ class H(http.server.BaseHTTPRequestHandler):
         if self.path == "/board/delete":
             with lock: left = [b for b in board if b["id"] != d.get("id")]; save("board.json", left); board = left
             return self.out(200, {"items": board_out()})
+        if self.path == "/layout":
+            if not layout_ok(d.get("items")): return self.out(400, {"error": "Bad request"})
+            with lock: save("layout.json", d["items"])
+            return self.out(200, {"ok": True})
         if self.path == "/weather":
             new = dict(wx)
             if isinstance(d.get("on"), bool): new["on"] = d["on"]

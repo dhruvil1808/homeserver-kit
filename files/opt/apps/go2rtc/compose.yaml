@@ -3,6 +3,7 @@ services:
     image: alexxit/go2rtc:latest
     container_name: go2rtc
     restart: unless-stopped
+    logging: { driver: journald }   # kept 7 days, shown on goto/logs
     network_mode: host
     environment: { CREDENTIALS_DIRECTORY: /run/camera-secrets }   # passwords: see /usr/local/sbin/camera-secrets
     volumes: ["./go2rtc.yaml:/config/go2rtc.yaml:ro", "./camera.sh:/config/camera.sh:ro", "/run/home-map:/run/home-map:ro", "/run/camera-secrets/go2rtc:/run/camera-secrets:ro"]

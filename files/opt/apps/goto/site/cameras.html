@@ -2,55 +2,39 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Cameras</title>
-<meta name="theme-color" content="#080c13">
+<meta name="theme-color" content="#0f1010">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Cameras">
 <link rel="apple-touch-icon" href="/icon2.png"><link rel="icon" href="/icon2.png">
-<link rel="preload" href="/anek.ttf" as="font" type="font/ttf" crossorigin>
-<link rel="stylesheet" href="/console.css">
+<link rel="stylesheet" href="/hub.css">
 <style>
-body{height:100svh;overflow:hidden}
-.gate{max-width:26rem;background:var(--surface);border:1px solid var(--line);border-radius:1.4rem;padding:1.6rem}
-.gate h2{margin:0 0 .3rem;font-size:1.4rem;font-weight:700}
-.gate p{margin:0 0 1.1rem;color:var(--muted)}
-.gate input{width:100%;box-sizing:border-box;margin-bottom:.8rem;padding:.8em 1em;border:1px solid var(--line2);border-radius:.9rem;background:#ffffff0d;color:var(--text);font:inherit;font-size:1.2rem;letter-spacing:.06em;text-align:center;-webkit-text-security:disc}
-.gate button{width:100%;min-height:3rem;border:0;border-radius:2em;background:var(--accent);color:#06121f;font:inherit;font-weight:800;font-size:1.05rem;cursor:pointer}
-.gate a:not([hidden]){display:grid;place-items:center;min-height:3rem;border-radius:2em;background:var(--accent);color:#06121f;font-weight:800;text-decoration:none}
-@media(max-height:420px){.gate{padding:.9rem 1.3rem}.gate p{margin-bottom:.6rem}.gate input{margin-bottom:.5rem;padding:.55em 1em}.gate button{min-height:2.6rem}}
-.gate .msg{min-height:1.3em;margin:.2rem 0 0;color:var(--bad);font-weight:600}
-/* single camera: fill the page, letterboxed, no scroll */
-#grid{flex:1;min-height:0;position:relative}
-.cam{position:absolute;inset:0;margin:auto;aspect-ratio:16/9;max-width:100%;max-height:100%;
- background:#000;border:1px solid var(--line);border-radius:1.2rem;overflow:hidden}
-/* multiple cameras: grid that still fits the page */
-#grid.many{display:grid;gap:clamp(.7rem,1.4vw,1rem);grid-template-columns:1fr;grid-auto-rows:1fr;place-items:stretch}
-@media (min-width:52rem){#grid.many{grid-template-columns:1fr 1fr}}
-#grid.many .cam{position:relative;inset:auto;margin:0;max-width:none;max-height:none;width:100%;height:100%}
-@media (max-width:52rem){#grid:not(.many) .cam{inset:0 0 auto 0;margin:0 auto}}
-.cam iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
-.cam b{position:absolute;left:.8rem;bottom:.7rem;z-index:2;color:#fff;font-weight:700;font-size:1rem;text-shadow:0 1px 6px #000;pointer-events:none}
-.cam .expand{position:absolute;right:.7rem;top:.7rem;z-index:2;width:2.4rem;height:2.4rem;border:0;border-radius:.7rem;background:#0009;color:#fff;font-size:1.1rem;cursor:pointer}
-.cam:fullscreen{aspect-ratio:auto;border-radius:0}
-</style></head><body>
-<div id="bgfx"></div>
+#gate input{margin-bottom:.7rem}#gate .msg{min-height:1.3em;margin:.5rem 0 0;color:var(--bad);font-weight:600}
+@media(max-height:420px){.gatec{padding:.9rem 1.3rem}.gatec p{margin-bottom:.5rem}}
+#grid{flex:1;min-height:0;position:relative}.cam{position:absolute;inset:0;margin:auto;aspect-ratio:16/9;max-width:100%;max-height:100%;background:#000;border:1px solid var(--edge);border-radius:1.5rem;overflow:hidden}
+#grid.many{display:grid;gap:.8rem;grid-template-columns:1fr;grid-auto-rows:1fr;place-items:stretch}@media(min-width:52rem){#grid.many{grid-template-columns:1fr 1fr}}#grid.many .cam{position:relative;inset:auto;margin:0;max-width:none;max-height:none;width:100%;height:100%}
+@media(max-width:52rem){#grid:not(.many) .cam{inset:0 0 auto 0;margin:0 auto}}
+.cam iframe{position:absolute;inset:0;width:100%;height:100%;border:0}.cam b{position:absolute;left:1rem;bottom:.8rem;z-index:2;color:#fff;font-weight:650;text-shadow:0 1px 6px #000;pointer-events:none}
+.cam .expand{position:absolute;right:.8rem;top:.8rem;z-index:2;width:2.5rem;height:2.5rem;border-radius:50%;background:#0009;color:#fff;font-size:1.1rem}.cam:fullscreen{aspect-ratio:auto;border-radius:0}
+</style></head><body class="page">
+<div id="bg"></div>
 <header class="topbar">
- <a class="home" href="/home"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Home</a>
+ <a class="pill" href="/home">Home</a>
  <h1 class="pagetitle">Cameras</h1>
  <div class="statusline" id="state" role="status">Checking</div>
 </header>
 <main>
-<section id="gate" class="gate" hidden>
+<section id="gate" class="card gatec" hidden>
   <h2 id="gt">Enter the System password</h2>
   <p id="gp">This page is locked.</p>
-  <input id="pw" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" aria-label="System password" placeholder="Password">
-  <a id="mk" href="/system" hidden>Open the System page</a>
-  <button id="go" type="button">Unlock</button>
+  <input class="inp secret" id="pw" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" aria-label="System password" placeholder="Password">
+  <a class="bt p" id="mk" href="/system" hidden>Open the System page</a>
+  <button class="bt p" id="go" type="button">Unlock</button>
   <p id="msg" class="msg" role="alert"></p>
 </section>
 <section id="grid" hidden></section>
 </main>
-<script>
-const $=i=>document.getElementById(i);
+<script src="/hub.js"></script><script>
+
 // Cameras. The System password is checked on the server; the video only loads once unlocked.
 const CAMERAS=[{id:'camera',name:'Camera 1'}];
 const api=(p,opt)=>fetch('/api/cam'+p,{cache:'no-store',...opt});

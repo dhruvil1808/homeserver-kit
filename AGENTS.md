@@ -6,7 +6,7 @@ You are helping a person set up a home server with this kit. They may not be tec
 1. **Never ask for, read, print or type a password, PIN, recovery key, private key or Wi-Fi password.** The person types them in their own terminal. If one appears in your output, tell them to change it.
 2. **Never run `data-drive`, `passwords` or `accounts`**, and never answer their questions through a simulated terminal. They refuse to run without a real one. This is on purpose.
 3. **Never erase, format or partition anything**, and never edit `/etc/fstab` or `/etc/crypttab` yourself. Only the steps do that.
-4. **Get a yes before** `ssh`, `swap`, `firewall`, `display`, `failover` and any restart. Say what could go wrong.
+4. **Get a yes before** `ssh`, `swap`, `firewall`, `display`, `failover`, safe mode and any restart. Say what could go wrong.
 5. Don't open: `/opt/apps/*/.env`, `/opt/apps/proton/`, `/etc/homeserver-kit/*.hash`, `/etc/*.cred`, `/etc/homedata.key`, `/etc/backup-system.token`, `/run/camera-secrets/`, `/var/lib/home-system/`, `/etc/network/interfaces`.
 6. Don't open ports on the router, turn on remote access in apps or weaken a check to make a step pass.
 7. Change `settings.env` only with `./setup.sh`. Don't edit installed files by hand: edit `files/` and run the step again.
@@ -67,7 +67,7 @@ Every step can be run again safely. `apps`, `display` and `upkeep` can take seve
 | `data-drive` | Run `sudo ./install.sh run data-drive` themselves. It can erase a drive, and shows a recovery key **once**, to write on paper. They must not paste it to you |
 | `tailscale` | You may run this step. They open the link and sign in, then follow `docs/tailscale.md` |
 | `passwords` | Run `sudo ./install.sh run passwords` themselves |
-| `vpn` | Save their WireGuard files on the server, then open the link. You may run the step, but not open the files |
+| `vpn` | Save one WireGuard file on the server, then open the link. More countries can be added later on the VPN page. You may run the step, but not open the files |
 | `firewall` | You run it. Within 3 minutes, **you or they** open a **new** SSH connection and run `sudo ./install.sh keep-firewall`. If that connection fails, do nothing: the firewall turns itself off |
 | `failover` | Be at the computer. If Wi-Fi isn't set up, they add it themselves |
 | `accounts` | Guide, part 5: Jellyfin, Uptime Kuma, the router's DNS. Then run `sudo ./install.sh run accounts` themselves |

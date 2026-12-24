@@ -27,7 +27,7 @@
             "ip":  ["tcp:53", "udp:53"],
         },
 
-        // VPN only: internet through Proton, not through the home connection
+        // VPN only: internet through the VPN, not through the home connection
         {
             "src": ["group:vpn-only"],
             "dst": ["autogroup:internet"],
@@ -35,7 +35,7 @@
             "ip":  ["*"],
         },
 
-        // Server only: internet through homeserver, not through Proton
+        // Server only: internet through the home, not through the VPN
         {
             "src": ["group:server-only"],
             "dst": ["autogroup:internet"],
@@ -43,7 +43,7 @@
             "ip":  ["*"],
         },
 
-        // Full: internet through either exit node, homeserver or proton
+        // Full: internet through either exit node, the home or the VPN
         {
             "src": ["group:full"],
             "dst": ["autogroup:internet"],

@@ -3,6 +3,7 @@ services:
     image: jellyfin/jellyfin:latest
     container_name: jellyfin
     restart: unless-stopped
+    logging: { driver: journald }   # kept 7 days, shown on goto/logs
     user: "@@OWNER_UID@@:@@OWNER_GID@@"
 #@if GPU
     group_add: ["@@RENDER_GID@@"]

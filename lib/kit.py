@@ -31,7 +31,7 @@ def plain(v): return re.fullmatch(r"[A-Za-z0-9 .\-]{1,24}", v)
 # name, question, default, check, only asked when
 ASK = [
  ("OWNER", "Your username on this computer", user, lambda v: re.fullmatch(r"[a-z_][a-z0-9_-]{0,30}", v) and v != "root" and pwd.getpwnam(v).pw_uid >= 1000, None),
- ("NAME", "A short name for this server, letters only", lambda: "homeserver", lambda v: re.fullmatch(r"[a-z][a-z0-9-]{0,14}", v) and v not in ("goto", "proton"), None),
+ ("NAME", "A short name for this server, letters only", lambda: "homeserver", lambda v: re.fullmatch(r"[a-z][a-z0-9-]{0,14}", v) and v not in ("goto", "proton", "vpn"), None),
  ("STATION", "The title in the corner of the home page", lambda: "Home", plain, None),
  ("TIMEZONE", "Your time zone", lambda: out("timedatectl", "show", "-p", "Timezone", "--value").strip() or "Etc/UTC", lambda v: re.fullmatch(r"[A-Za-z0-9_+/-]+", v) and os.path.isfile("/usr/share/zoneinfo/" + v), None),
  ("ROUTER_IP", "Your router's address", lambda: route().get("gateway", ""), ip4, None),
@@ -129,7 +129,7 @@ def value(k):
     if k == "SCREEN_UID": return uid("homescreen")
     if k == "SOUND_CARD":
         ids = re.findall(r"(?m)^\s*\d+ \[(\w+)", read("/proc/asound/cards")); return next((i for i in ids if "HDMI" not in i.upper()), ids[0] if ids else "none")
-    if k == "OFF_TILES": return json.dumps([t for t, f in (("cameras", "CAMERA"), ("vpn", "VPN"), ("storage", "DATA_DRIVE")) if s[f] != "yes"])
+    if k == "OFF_TILES": return json.dumps([t for t, f in (("cameras", "CAMERA"), ("vpn", "VPN"), ("storage", "DATA_DRIVE"), ("screen", "DISPLAY_ON")) if s[f] != "yes"])
     return s[k]
 def fill(t, where):
     keep, res = [True], []

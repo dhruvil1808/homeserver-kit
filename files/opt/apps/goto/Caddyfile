@@ -12,7 +12,7 @@
 }
 (apps) {
 	# Apps below keep their own caching, or they would reload everything each time
-	@own not path /movies/* /photos/* /adblocker/* /speedtest/* /assets/* /upload/*
+	@own not path /movies/* /photos/* /adblocker/* /speedtest/* /assets/* /upload/* /fonts/*
 	header @own Cache-Control "no-store"
 	redir / /home 302
 	@ads {
@@ -129,7 +129,8 @@
 	handle /api/screen {
 		respond 403
 	}
-	handle /api/vpn {
+	@vpnapi path /api/vpn /api/vpn/company /api/vpn/add /api/vpn/remove
+	handle @vpnapi {
 		reverse_proxy unix//run/home-vpn/api.sock
 	}
 	@cameras path_regexp (?i)^/cameras/?$
@@ -218,6 +219,15 @@
 #@if !ROUTER_HTTPS
 		reverse_proxy http://@@ROUTER_IP@@
 #@end
+	}
+	handle_path /api/logs/* {
+		reverse_proxy unix//run/home-logs/api.sock
+	}
+	@logs path_regexp (?i)^/logs?/?$
+	handle @logs {
+		root * /srv
+		rewrite * /logs.html
+		file_server
 	}
 	handle_path /api/system/* {
 		reverse_proxy unix//run/home-system/api.sock

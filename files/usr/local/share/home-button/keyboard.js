@@ -7,12 +7,12 @@ const host=document.createElement('div');host.id='screen-keyboard';host.popover=
 host.style.cssText='all:initial;position:fixed;inset:auto 0 0 0;width:100%;margin:0;padding:0;border:0;background:none;overflow:visible';
 const root=host.attachShadow({mode:'closed'}),css=new CSSStyleSheet();
 css.replaceSync(`*{box-sizing:border-box}
-.kb{display:flex;flex-direction:column;gap:8px;padding:12px max(12px,calc(50vw - 640px)) 16px;background:#0b111df7;border-top:1px solid #ffffff2e;box-shadow:0 -12px 40px #000a;user-select:none;-webkit-user-select:none;touch-action:none;font:600 26px Anek,system-ui,sans-serif}
+.kb{display:flex;flex-direction:column;gap:8px;padding:12px max(12px,calc(50vw - 640px)) 16px;background:#141515f7;border-top:1px solid #ffffff2e;box-shadow:0 -12px 40px #000a;user-select:none;-webkit-user-select:none;touch-action:none;font:600 26px Hub,system-ui,sans-serif}
 .kb.num{padding-inline:max(12px,calc(50vw - 230px))}
 .r{display:flex;gap:8px;justify-content:center}
-button{all:unset;box-sizing:border-box;flex:1 1 0;min-width:0;height:clamp(52px,6.4vh,76px);display:grid;place-items:center;border-radius:12px;background:#1b2739;color:#eaf0fa;cursor:pointer}
-button.w{flex-grow:1.6;background:#131d2c;color:#b9c6db;font-size:20px}button.sp{flex-grow:6}button.go{flex-grow:2;background:#5fa0ff;color:#06121f;font-size:20px}
-button.on{background:#eaf0fa;color:#0b111d}button.down{background:#5fa0ff;color:#06121f}
+button{all:unset;box-sizing:border-box;flex:1 1 0;min-width:0;height:clamp(52px,6.4vh,76px);display:grid;place-items:center;border-radius:12px;background:#262827;color:#f1f2f1;cursor:pointer}
+button.w{flex-grow:1.6;background:#1d1e1e;color:#a9aeab;font-size:20px}button.sp{flex-grow:6}button.go{flex-grow:2;background:#3fae78;color:#fff;font-size:20px}
+button.on{background:#f1f2f1;color:#141515}button.down{background:#3fae78;color:#fff}
 .pad{flex:.5 1 0}`);root.adoptedStyleSheets=[css];
 const kb=document.createElement('div');kb.className='kb';kb.setAttribute('role','group');kb.setAttribute('aria-label','On-screen keyboard');root.append(kb);
 let page='abc',shift=0,target=null,moved=null,touched=false,rep;

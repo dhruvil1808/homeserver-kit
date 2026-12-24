@@ -2,7 +2,7 @@
 """Checks the network and the server once a minute and keeps a log, so faults can be traced afterwards.
   sudo home-diag report [hours]   readable summary (default 24)
   sudo home-diag once             one check, printed
-Log: /var/log/home-diag/DATE.jsonl (14 days). When something breaks, details from that moment go in snap-*.txt.
+Log: /var/log/home-diag/DATE.jsonl (7 days). When something breaks, details from that moment go in snap-*.txt.
 Never records which sites are visited."""
 import concurrent.futures as cf, datetime as dt, glob, json, os, re, secrets, socket, struct, subprocess, sys, time
 E = os.environ.get; DIR = E("DIAG_DIR", "/var/log/home-diag"); CONF = json.load(open(E("DIAG_CONF", "/etc/home-map.json")))
@@ -64,7 +64,7 @@ def smart():
         out[d] = {"ok": (j.get("smart_status") or {}).get("passed"), "moved": a.get(5), "pending": a.get(197), "uncorrectable": a.get(187), "life": a.get(231), "temp": (j.get("temperature") or {}).get("current")}
     return out
 def check(pool, mem):
-    now = time.time(); r = {"t": int(now)}
+    now = time.time(); r = {"t": int(now), "safe": os.path.isdir("/run/homesafe")}
     seen = {m[2].lower(): m[1] for m in re.finditer(r"(?m)^(\S+) dev \S+ lladdr (\S+)", run("ip", "-4", "neigh", "show")) if m[1].startswith(NET)}
     for k, d in DEV.items(): mem.setdefault("ip", {})[k] = seen.get(d["mac"], mem.get("ip", {}).get(k))
     p = {k: pool.submit(ping, ip) for k, ip in {"router": GW, "internet": "1.1.1.1", **mem["ip"]}.items()}
@@ -82,7 +82,7 @@ def check(pool, mem):
     mi = dict(re.findall(r"(\w+):\s+(\d+)", rd("/proc/meminfo") or "")); r["load"] = os.getloadavg()[0]; r["mem_free_mb"] = int(mi.get("MemAvailable", 0)) // 1024
     r["temp"] = next((int(rd(z + "/temp") or 0) // 1000 for z in glob.glob("/sys/class/thermal/thermal_zone*") if rd(z + "/type") == "x86_pkg_temp"), None)
     ps = [l.split("\t") for l in run("docker", "ps", "-a", "--format", "{{.Names}}\t{{.State}}\t{{.Status}}").splitlines()]
-    r["apps_bad"] = sorted(x[0] for x in ps if len(x) == 3 and (x[1] != "running" or "unhealthy" in x[2]) and not (off and x[0].startswith("proton"))) if ps else ["docker not answering"]
+    r["apps_bad"] = sorted(x[0] for x in ps if len(x) == 3 and (x[1] != "running" or "unhealthy" in x[2]) and not ((off or r["safe"]) and x[0].startswith("proton"))) if ps else ["docker not answering"]
     r["units_bad"] = [l.split()[0] for l in run("systemctl", "--failed", "--no-legend", "--plain").splitlines() if l.strip()]
     return r
 def faults(r):
@@ -112,6 +112,8 @@ def faults(r):
         if s["ok"] is False or s["pending"] or s["uncorrectable"]: f.add(k + " failing health check")
     if r["temp"] and r["temp"] >= 85: f.add("server very hot")
     if r["mem_free_mb"] < 300: f.add("server low on memory")
+    if r.get("safe"):   # no internet is what safe mode is for
+        f = {x for x in f if not x.startswith(("Internet ", "AdGuard DNS", "all DNS", "server's Tailscale", "server exit", "proton", "Proton"))}
     return f | {"app: " + a for a in r["apps_bad"]} | {"service: " + u for u in r["units_bad"]}
 def snapshot(r, new):
     """Evidence from the moment a fault starts. System messages only; the DNS log is left out because it names sites."""
@@ -131,7 +133,8 @@ def loop():
             new = {x for x in f - before if time.time() - snapped.get(x, 0) > 1800 and not x.endswith("slow")}
             if new: snapshot(r, new); snapped.update({x: time.time() for x in new}); print("Fault:", ", ".join(sorted(new)), flush=True)
             before = f
-            for old in sorted(glob.glob(DIR + "/20*.jsonl"))[:-14]: os.remove(old)
+            for old in sorted(glob.glob(DIR + "/20*.jsonl") + glob.glob(DIR + "/snap-*.txt")):   # 7 full days and today
+                if time.time() - os.path.getmtime(old) > 7 * 86400: os.remove(old)
         except Exception as e: print("check failed:", type(e).__name__, e, flush=True)
         time.sleep(max(5, 60 - (time.monotonic() - t0)))
 def report(hours):

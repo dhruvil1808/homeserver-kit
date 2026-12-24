@@ -1,0 +1,206 @@
+#!/usr/bin/python3 -I
+"""Faults and logs for http://goto/logs. Listens on a private socket that only the goto (Caddy) container can reach.
+/faults: what home-diag found, in plain words, no password needed (as with Drops on the Network page).
+/log: the server's and the apps' own messages, only after the System password. Website names, passwords and keys are taken out.
+It only reads. Nothing is kept longer than 7 days (journald.conf.d/keep.conf, home-diag)."""
+import glob, hashlib, heapq, hmac, http.client, http.server, json, os, re, socket, socketserver, subprocess, threading, time, urllib.parse
+E = os.environ.get
+SOCK = E("LOGS_SOCK", "/run/home-logs/api.sock"); SYSTEM = "/run/home-system/api.sock"; DIAG = E("LOGS_DIAG", "/var/log/home-diag")
+PASS = E("LOGS_PASS", "/var/lib/home-system/password.json"); COOKIE = "logtok"; WEEK = 7 * 86400
+HOSTS = {"goto", "@@TS_HOST@@", "goto.internal", "@@LAN_IP@@", "@@NAME@@", "@@TS_IP@@"}
+
+# ---- faults ----
+SAY = {"server has no network": ("The server had no network", "net"), "weak Wi-Fi signal": ("The server\u2019s Wi-Fi was weak", "net"), "AdGuard DNS failing": ("The ad blocker didn\u2019t answer", "net"),
+       "all DNS failing": ("Website names couldn\u2019t be looked up", "net"), "camera video port closed": ("The camera gave no picture", "net"), "server's Tailscale offline": ("The server was offline on Tailscale", "vpn"),
+       "server exit node not approved": ("The server\u2019s exit node isn\u2019t approved", "vpn"), "proton's Tailscale offline": ("The VPN was offline on Tailscale", "vpn"), "proton exit node not approved": ("The VPN\u2019s exit node isn\u2019t approved", "vpn"),
+       "Proton VPN has no internet": ("The VPN had no internet", "vpn"), "server very hot": ("The server was very hot", "srv"), "server low on memory": ("The server was low on memory", "srv")}
+APP = {"jellyfin": "Movies", "uptime-kuma": "Monitors", "speedtest-tracker": "Speed test", "goto": "Web pages", "go2rtc": "Camera video", "proton-vpn": "VPN", "proton-tailscale": "VPN (Tailscale)"}
+def words(f):
+    if f in SAY: return SAY[f]
+    for end, say in ((" not answering", " didn\u2019t answer"), (" losing packets", " had a bad connection"), (" slow", " was slow")):
+        if f.endswith(end): return f[:-len(end)] + say, "net"
+    if f.endswith(" drive fault"): return f"The {f[:-12]} drive had a problem", "srv"
+    if f.endswith(" failing health check"): return f"Drive {f[:-21]} failed its health check", "srv"
+    f = re.sub(r"^app: [0-9a-f]{12}_", "app: ", f)   # Docker's temporary name while an app is being replaced
+    if f.startswith("app: "): return f"{APP.get(f[5:], f[5:])} wasn\u2019t running", "vpn" if f[5:].startswith("proton") else "app"
+    if f.startswith("service: run-"): return "A one-off task failed", "srv"
+    if f.startswith("service: "): return f"{f[9:].removesuffix('.service')} failed", "srv"
+    return f[:1].upper() + f[1:], "srv"
+cache = {}; cl = threading.Lock()
+def records(since):
+    """(time, faults, connection) of every check, oldest first. Files are read again only when they changed."""
+    out = []
+    with cl:
+        files = sorted(glob.glob(DIAG + "/20*.jsonl"))
+        for p in set(cache) - set(files): del cache[p]
+        for p in files:
+            try: st = os.stat(p)
+            except OSError: continue
+            if st.st_mtime < since: continue
+            key = (st.st_mtime_ns, st.st_size)
+            if p not in cache or cache[p][0] != key:
+                R = []
+                with open(p) as f:
+                    for l in f:
+                        try: r = json.loads(l); R.append((r["t"], tuple(r["faults"]), r["link"]["use"]))
+                        except (ValueError, KeyError, TypeError): pass
+                cache[p] = (key, R)
+            out += [r for r in cache[p][1] if r[0] >= since]
+    return out
+def boots():
+    try: b = json.loads(subprocess.run(["journalctl", "--list-boots", "-o", "json", "--no-pager"], capture_output=True, text=True, timeout=10).stdout)
+    except (ValueError, OSError, subprocess.SubprocessError): return []
+    return [(x["last_entry"] // 10**6, y["first_entry"] // 10**6) for x, y in zip(b, b[1:])]
+def faults(hours):
+    now = int(time.time()); since = now - hours * 3600; R = records(since); ev = {}
+    for i, (t, F, use) in enumerate(R):
+        for f in F:
+            e = ev.setdefault(f, [])
+            if e and t - e[-1]["to"] <= 400 and (f in R[i - 1][1] or "DNS" in f or "VPN" in f): e[-1]["to"] = t
+            else: e.append({"from": t, "to": t, "on": use, "f": f})
+    L = sorted((x for e in ev.values() for x in e), key=lambda x: (x["from"], x["f"])); last = R[-1][0] if R else 0; out = []
+    for x in L: x["title"], x["area"] = words(x.pop("f")); x["now"] = x["to"] == last and now - last < 200
+    while L:   # when much of the network goes at the same moment it is one fault, not ten
+        a = L.pop(0); g = [x for x in L if a["area"] == x["area"] in ("net", "app") and x["from"] - a["from"] <= 70]
+        if len(g) >= 2:
+            L = [x for x in L if x not in g]; g = [a] + g; t = SAY["server has no network"][0]; names = [x["title"] for x in g]
+            a = {"from": a["from"], "to": max(x["to"] for x in g), "on": a["on"], "area": a["area"], "now": any(x["now"] for x in g), "title": t if t in names else "Much of the network had trouble" if a["area"] == "net" else f"{len(set(names))} apps weren\u2019t running", "parts": [n for n in dict.fromkeys(names) if n != t]}
+        a["to"] += 60; out.append(a)
+    for off, on in boots():
+        if on >= since: out.append({"from": off, "to": on, "area": "srv", "title": "The server restarted", "boot": True, "now": False})
+    out.sort(key=lambda x: -x["from"]); T = [since] + [r[0] for r in R] + [now]
+    return {"time": now, "since": since, "last": last, "faults": out[:400], "gaps": [[a, b] for a, b in zip(T, T[1:]) if b - a > 200]}
+
+# ---- the log ----
+HARMLESS = re.compile(r"expired route|deleting route|adding route|RTM_(NEW|DEL)ROUTE|route socket overflowed|unexpected event 0x|^drained \d+ messages|advertised our address|Router Advertisement|no IPv6 Routers|does not know about peer|ACPI (BIOS )?(Error|Warning)|\[ PRIVRING \]"
+    r"|unpack_(nt_owners|canon_ace)|posix_acls\.c|left-over process|unclean termination of a previous run|pam_unix\(|user-runtime-dir@|user@\d+\.service|session-\d+\.scope|modprobe@|Removed session|New session|Accepted publickey|disconnected by user|^Disconnected from user"
+    r"|BrokenPipeError|ConnectionResetError|^-{20,}$|^Traceback|home-readings\.service|alsa-restore|mitigation|CPU bug present|command continued|Queued start job|Reached target|logtail:|netcheck:|magicsock:|CONFIG_IMA|smartd_opts|context canceled|broken pipe|Exception occurred during processing|Deactivated successfully|^Finished |^Starting |^Session \d+ logged out|Created slice|Removed slice|kauditd_printk|iwconfig|SGX virt|VMX \(|VMSCAPE|ENERGY_PERF|hpet_acpi|lis3lv02d|hp_bioscfg|nouveau |i2c_hid|port power management|watchdog did not stop|ConfigurationDirectory|HTTP/2 skipped because|admin endpoint disabled")
+ERR = r"\[(?:error|fatal|panic|ERR|FTL)\]|\blevel=(?:error|fatal)|\"level\":\"(?:error|fatal|panic)\"|\b(?:ERROR|FATAL|CRITICAL|ERR)\b|(?:Error|Exception): "
+WARN = r"\[(?:warn|warning|WRN)\]|\blevel=warn|\"level\":\"warn\"|\b(?:WARN|WARNING|WRN)\b"
+reE, reW = re.compile(ERR), re.compile(WARN)
+AREAS = {"net": (["home-net", "home-map", "dhcpcd", "wpa_supplicant", "avahi-daemon", "ifup", "ifdown", "homefw-ipv6", "nft"], []),
+         "vpn": (["tailscaled", "home-vpn", "proton-use"], ["proton-vpn", "proton-tailscale"]), "ads": (["AdGuardHome"], []),
+         "app": (["dockerd", "containerd", "update-apps"], ["jellyfin", "uptime-kuma", "speedtest-tracker", "go2rtc"]),
+         "sign": (["sshd", "sshd-session", "sshd-auth", "sudo", "su", "login", "systemd-logind", "fail2ban-server", "fail2ban.actions", "polkitd", "smbd"], []),
+         "hub": (["home-system", "home-cam", "home-extras", "home-logs", "home-readings", "home-diag", "home-display", "home-fold", "home-lid", "home-touch"], ["goto"])}
+WHERE = {n: a for a, (i, c) in AREAS.items() for n in i + c}
+NAME = {**APP, "AdGuardHome": "Ad blocker", "tailscaled": "Tailscale", "home-vpn": "VPN", "proton-use": "VPN", "kernel": "Linux", "systemd": "Services", "dhcpcd": "Network address", "wpa_supplicant": "Wi-Fi", "home-net": "Cable and Wi-Fi", "home-map": "Network map",
+        "sudo": "Admin command", "sshd": "Remote sign-in", "sshd-session": "Remote sign-in", "systemd-logind": "Sign-in", "smbd": "File sharing", "dockerd": "Apps", "containerd": "Apps", "smartd": "Drive health", "CRON": "Schedule", "home-diag": "Fault check",
+        "home-system": "Hub settings", "home-cam": "Cameras page", "home-extras": "Photos and board", "home-logs": "Logs page", "update-apps": "App updates", "backup-system": "Backup", "avahi-daemon": "Device discovery"}
+HIDE = [(re.compile(r"(?i)\b(bearer|basic) [\w.+/=-]{8,}"), r"\1 <hidden>"), (re.compile(r"(question=\"?;?)[^\s\"\\]+"), r"\1<site>"), (re.compile(r"\b(host|domain|qname|name)=\"?[\w-]+(\.[\w-]+)+\.?\"?"), r"\1=<site>"),
+        (re.compile(r"(?i)((?:pass(?:word|wd|phrase)?|secret|token|api_?key|auth_?key|private_?key|preshared_?key|authorization|cookie|pin)[\"']?\s*[=:]\s*[\"']?)(?!<)[^\s\"',;&]{3,}"), r"\1<hidden>"),
+        (re.compile(r"tskey-[\w-]+"), "<hidden>"), (re.compile(r"(://[^:/@\s]+:)[^@\s]+@"), r"\1<hidden>@"), (re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]*"), "<hidden>"), (re.compile(r"(?<![\w/+:])(?=[A-Za-z0-9+/]*\d)(?=[A-Za-z0-9+/]*[A-Z])[A-Za-z0-9+/]{40,}={0,2}(?![\w/+])"), "<hidden>")]
+def clean(s):
+    s = re.sub(r"\x1b\[[0-9;]*m", "", s); s = "".join(c if c >= " " or c in "\n\t" else " " for c in s)
+    for r, to in HIDE: s = r.sub(to, s)
+    return s
+def text(m):
+    if isinstance(m, list):
+        try: m = bytes(m).decode("utf-8", "replace")
+        except (ValueError, TypeError): m = ""
+    return m or ""
+def tidy(who, s):
+    """Web server lines are JSON, and most programs repeat the time themselves"""
+    if s.startswith('{"level"'):
+        try: j = json.loads(s); q = j.get("request") or {}; s = " ".join(str(x) for x in (j.get("level", "").upper() + ":", j.get("msg", ""), j.get("error", ""), "page " + q["uri"].split("?")[0] if q.get("uri") else "") if x)
+        except (ValueError, KeyError, TypeError, AttributeError): pass
+    return re.sub(r"^\[?\d{4}[/-]\d\d[/-]\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\]?\s*|^\[?\d\d:\d\d:\d\d\.\d{3}\]?\s*", "", s)
+def level(prio, app, s):
+    """0 error, 1 warning, 2 normal, 3 known to be harmless or routine. Apps' own words count, not where they were written."""
+    if HARMLESS.search(s): return 3
+    if re.search(r'\blevel=(info|debug)\b|"level":"(info|debug)"', s): return 2
+    if reE.search(s): return 1 if "dnsproxy" in s else 0
+    if reW.search(s): return 1
+    return 2 if app or prio > 4 else 1 if prio == 4 else 0
+running = threading.BoundedSemaphore(3)
+def stream(args, procs):
+    p = subprocess.Popen(["journalctl", "-r", "-o", "json", "--no-pager", "-q", "--output-fields=MESSAGE,PRIORITY,SYSLOG_IDENTIFIER,_PID,_UID,CONTAINER_NAME,_COMM", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL); procs.append(p)
+    for l in p.stdout:
+        try: yield json.loads(l)
+        except ValueError: pass
+def log(since, until, show, area, q, limit=300):
+    base = [f"--since=@{since:.6f}", f"--until=@{until:.6f}"]; match = []
+    if area in AREAS:
+        i, c = AREAS[area]; match = ["SYSLOG_IDENTIFIER=" + x for x in i]
+        if c: match += ["+"] + ["CONTAINER_NAME=" + x for x in c]
+    esc = re.sub(r"([^\w\s])", r"\\\1", q); find = ["--case-sensitive=no", f"--grep={esc}"] if q else []
+    ways = [["-p", "4", *find], ["-p", "5..7", *(find or ["--case-sensitive=yes", f"--grep={ERR}|{WARN}"])]] if show == 0 else [find]
+    procs = []; rows = []; more = {}; same = {}; end = None; slow = threading.Event()
+    def stop():
+        slow.set(); [p.kill() for p in procs]
+    timer = threading.Timer(8, stop); timer.start()
+    try:
+        for d in heapq.merge(*(stream(base + w + match, procs) for w in ways), key=lambda d: -int(d["__REALTIME_TIMESTAMP"])):
+            t = int(d["__REALTIME_TIMESTAMP"]); app = d.get("CONTAINER_NAME"); who = app or d.get("SYSLOG_IDENTIFIER") or d.get("_COMM") or "?"; raw = text(d.get("MESSAGE")); end = t
+            a = WHERE.get(who, "hub" if who.startswith("home-") else "sys")
+            if area and a != area: continue
+            if not raw.strip(): continue
+            key = (who, d.get("_PID"))
+            if raw[0] in " \t" and show:   # the rest of a longer message; newest comes first, so its beginning is still to come
+                more.setdefault(key, []).insert(0, raw); del more[key][:-25]; continue
+            s = tidy(who, clean(raw)); lv = 3 if who == "systemd" and d.get("_UID", "0") != "0" else level(int(d.get("PRIORITY") or 6), bool(app), "" if who == "sudo" and "COMMAND=" in raw else clean(raw)); rest = more.pop(key, [])
+            if lv > (1, 2, 3)[show]: continue
+            if show < 2:   # the same message again within 10 minutes counts up instead of filling the list
+                like = (who, lv, re.sub(r"[0-9a-f]*\d[0-9a-f:.]*", "#", s)[:70]); o = same.get(like)
+                if o and (o.get("first", o["t"]) - t) < 6e8: o["n"] = o.get("n", 1) + 1; o["first"] = t; continue
+            rows.append({"t": t, "who": NAME.get(who, who), "id": who, "area": a, "lv": lv, "s": s[:1500], **({"more": clean("\n".join(rest))[:4000]} if rest else {})})
+            if show < 2: same[like] = rows[-1]
+            if len(rows) >= limit: break
+        else: end = None if not slow.is_set() else end
+    finally:
+        timer.cancel(); [p.kill() for p in procs]; [(p.stdout.close(), p.wait()) for p in procs]
+    return {"rows": rows, "next": end, "slow": slow.is_set()}
+
+# ---- the password ----
+def token():
+    try: return hmac.new(json.load(open(PASS))["hash"].encode(), b"logs", hashlib.sha256).hexdigest()   # a new password signs every device out
+    except (OSError, ValueError, KeyError): return ""
+def allowed(header):
+    good = token(); have = next((p.strip()[len(COOKIE) + 1:] for p in (header or "").split(";") if p.strip().startswith(COOKIE + "=")), "")
+    return bool(good) and hmac.compare_digest(have.encode(), good.encode())
+class Unix(http.client.HTTPConnection):
+    def connect(self): self.sock = socket.socket(socket.AF_UNIX); self.sock.settimeout(20); self.sock.connect(SYSTEM)
+def check(pw, who):
+    try:
+        c = Unix("goto"); c.request("POST", "/check-password", json.dumps({"password": str(pw)[:64]}), {"X-Home": "1", "X-Forwarded-For": who}); r = c.getresponse(); return r.status, json.loads(r.read() or b"{}")
+    except Exception as e: print("password:", type(e).__name__, flush=True); return 503, {"error": "Can\u2019t check the password right now"}
+
+class H(http.server.BaseHTTPRequestHandler):
+    timeout = 20
+    def address_string(self): return "goto"
+    def log_message(self, *a): pass
+    def out(self, code, d, cookie=None):
+        b = json.dumps(d).encode(); self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.send_header("X-Content-Type-Options", "nosniff")
+        if cookie is not None: self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Max-Age={90 * 86400 if cookie else 0}; Path=/api/logs; HttpOnly; SameSite=Strict")
+        self.end_headers()
+        if self.command != "HEAD":
+            try: self.wfile.write(b)
+            except OSError: pass   # the page was closed
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path); q = {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}; me = self.headers.get("Cookie")
+        if u.path in ("/state", "/health"): return self.out(200, {"passwordSet": os.path.exists(PASS), "authed": allowed(me)})
+        try:
+            if u.path == "/faults": return self.out(200, faults(max(1, min(168, int(q.get("hours", 24))))))
+            if u.path == "/log":
+                if not allowed(me): return self.out(401, {"error": "Locked"})
+                now = time.time(); a = max(now - WEEK, float(q.get("from") or now - 86400)); b = min(now + 60, float(q.get("to") or now + 60)); show = int(q.get("show", 0)); area = q.get("area", "")
+                if not a <= b or show not in (0, 1, 2) or area not in ("", "sys", *AREAS): return self.out(400, {"error": "Bad request"})
+                if not running.acquire(timeout=10): return self.out(503, {"error": "The server is busy. Try again in a moment."})
+                try: return self.out(200, log(a, b, show, area, re.sub(r"[\x00-\x1f]", " ", q.get("q", ""))[:60].strip()))
+                finally: running.release()
+        except (ValueError, OverflowError): return self.out(400, {"error": "Bad request"})
+        self.out(404, {"error": "Not found"})
+    do_HEAD = do_GET
+    def do_POST(self):
+        if self.headers.get("X-Home") != "1" or self.headers.get("Host", "").split(":")[0].lower() not in HOSTS: return self.out(403, {"error": "Not allowed"})
+        try: body = json.loads(self.rfile.read(max(0, min(int(self.headers.get("Content-Length", 0) or 0), 1000))) or b"{}")
+        except ValueError: body = {}
+        if self.path == "/lock": return self.out(200, {"ok": True}, "")
+        if self.path != "/auth": return self.out(404, {"error": "Not found"})
+        code, r = check(body.get("password", "") if isinstance(body, dict) else "", self.headers.get("X-Forwarded-For", "?").split(",")[-1].strip())
+        if code != 200 or r.get("ok") is not True: return self.out(code if code >= 400 else 503, {"error": r.get("error") or "Wrong password"})
+        self.out(200, {"ok": True}, token())
+class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
+if __name__ == "__main__":
+    if os.path.exists(SOCK): os.unlink(SOCK)
+    os.umask(0o177); Srv(SOCK, H).serve_forever()

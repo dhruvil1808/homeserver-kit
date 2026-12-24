@@ -18,7 +18,7 @@ sudo cat /etc/homeserver-kit/tailscale-policy.hujson
 
 1. Copy the current rules somewhere first, so you can go back.
 2. In **Access controls**, paste the prepared text and save.
-3. In **Machines**, give the server the tag `tag:home`, and the VPN node `proton`, if you have it, `tag:vpn`. **Do this directly after saving**, because the exit nodes for others depend on it.
+3. In **Machines**, give the server the tag `tag:home`, and the VPN node `vpn`, if you have it, `tag:vpn`. **Do this directly after saving**, because the exit nodes for others depend on it.
 4. Invite people under **Users**, and add their email to **one** group:
 
 | Group | Home page, films, cameras | Internet through your home | Internet through the VPN |

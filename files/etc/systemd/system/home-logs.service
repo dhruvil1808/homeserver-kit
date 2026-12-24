@@ -1,0 +1,28 @@
+[Unit]
+Description=Faults and logs for the home dashboard
+After=home-system.service
+Before=docker.service
+[Service]
+ExecStart=/usr/local/sbin/home-logs
+RuntimeDirectory=home-logs
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=3
+Nice=10
+MemoryMax=300M
+# reads only: no rights beyond root's own files, no network, nothing outside its own folder can be written
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/opt -/srv -/etc/shadow -/etc/network -/run/camera-secrets
+[Install]
+WantedBy=multi-user.target

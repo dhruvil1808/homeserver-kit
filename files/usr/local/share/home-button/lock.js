@@ -1,8 +1,8 @@
-// Laptop screen only: a clock screensaver when nobody is using it, then the System PIN. Settings: home page > Customise > Screen lock.
+// Laptop screen only: a clock screensaver when nobody is using it, then the System PIN. Settings: gear > Laptop screen.
 (()=>{
 const veil=document.createElement('style');veil.textContent='html{visibility:hidden!important}';document.documentElement.append(veil); // nothing shows until we know whether it is locked
 document.documentElement.dataset.screenLock='ready'; // start.html waits for this before it opens the dashboard
-try{const f=new FontFace('Anek','url(/anek.ttf)',{weight:'100 800',stretch:'75% 125%'});document.fonts.add(f);f.load().catch(()=>{})}catch{}
+try{const f=new FontFace('Hub','url(/fonts/inter.woff2)',{weight:'100 900'});document.fonts.add(f);f.load().catch(()=>{})}catch{}
 const store=chrome.storage.local,MIN=6e4;
 let touched=0,sent=0,cfg={saver:5,lock:5,dark:15},last=Date.now(),saved=0,open=false,locked=false,pin='',busy=false,padTimer,shownAt=0,start=null;
 const box=document.createElement('dialog');box.id='screen-lock';
@@ -10,20 +10,20 @@ box.style.cssText='all:initial;position:fixed;inset:0;width:100vw;height:100vh;m
 const host=document.createElement('div');host.style.cssText='all:initial;display:block;width:100%;height:100%';box.append(host);
 const root=host.attachShadow({mode:'closed'}),css=new CSSStyleSheet();
 css.replaceSync(`*{box-sizing:border-box;margin:0}
-.w{position:absolute;inset:0;color:#eaf0fa;font:500 2.6vmin/1.3 Anek,system-ui,sans-serif;font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none}
+.w{position:absolute;inset:0;color:#f1f2f1;font:500 2.6vmin/1.3 Hub,system-ui,sans-serif;font-variant-numeric:tabular-nums;user-select:none;-webkit-user-select:none}
 .c{position:absolute;left:50%;top:50%;translate:calc(-50% + var(--x,0vw)) calc(-50% + var(--y,0vh));transition:translate 6s ease-in-out,opacity .3s;text-align:center;white-space:nowrap}
-.t{font-size:30vmin;font-weight:250;font-stretch:78%;line-height:.86;letter-spacing:-.01em}
-.d{margin-top:3vmin;font-size:3.6vmin;color:#8a9ab4}
-.p{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:2.2vmin;background:radial-gradient(90% 70% at 50% 0,#17365e55,#0000 70%),#080c13}
+.t{font-size:28vmin;font-weight:600;line-height:.95;letter-spacing:-.045em}
+.d{margin-top:3vmin;font-size:3.6vmin;color:#a9aeab}
+.p{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:2.2vmin;background:#0f1010}
 .on .p{display:flex}.on .c{opacity:0}
 h1{font-size:3.6vmin;font-weight:600}
-.dots{height:3vmin;display:flex;gap:1.6vmin;align-items:center}.dots i{width:1.9vmin;height:1.9vmin;border-radius:50%;background:#5fa0ff}
+.dots{height:3vmin;display:flex;gap:1.6vmin;align-items:center}.dots i{width:1.9vmin;height:1.9vmin;border-radius:50%;background:#3fae78}
 .m{min-height:1.4em;color:#ff8080;font-size:2.4vmin}
 .k{display:grid;grid-template-columns:repeat(3,13vmin);gap:1.8vmin}
-button{all:unset;box-sizing:border-box;height:10.5vmin;display:grid;place-items:center;border-radius:2.2vmin;background:#1b2739;color:#eaf0fa;font-size:4.2vmin;font-weight:600;cursor:pointer}
-button:active,button.a{background:#5fa0ff;color:#06121f}button.s{background:#131d2c;color:#b9c6db;font-size:2.8vmin}button.go{background:#5fa0ff;color:#06121f;font-size:2.8vmin}button.go.off{opacity:.35}
+button{all:unset;box-sizing:border-box;height:10.5vmin;display:grid;place-items:center;border-radius:2.2vmin;background:#262827;color:#f1f2f1;font-size:4.2vmin;font-weight:600;cursor:pointer}
+button:active,button.a{background:#3fae78;color:#fff}button.s{background:#1d1e1e;color:#a9aeab;font-size:2.8vmin}button.go{background:#3fae78;color:#fff;font-size:2.8vmin}button.go.off{opacity:.35}
 .fs{position:absolute;inset:0;background:#000}.f{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity 1s linear}.f.in{opacity:1}
-.ph .c{transition:none;text-shadow:0 .2vmin 1.2vmin #000c,0 0 .5vmin #000a}.ph .t{font-size:10vmin;font-weight:400}.ph .d{margin-top:1vmin;font-size:2.8vmin;color:#eaf0fa}
+.ph .c{transition:none;text-shadow:0 .2vmin 1.2vmin #000c,0 0 .5vmin #000a}.ph .t{font-size:10vmin;font-weight:400}.ph .d{margin-top:1vmin;font-size:2.8vmin;color:#f1f2f1}
 @media (prefers-reduced-motion:reduce){.c,.f{transition:none}}`);root.adoptedStyleSheets=[css];
 const w=document.createElement('div');w.className='w';w.innerHTML='<div class="fs"></div><div class="c"><div class="t"></div><div class="d"></div></div><div class="p"><h1>Enter the System PIN</h1><div class="dots" role="status"></div><p class="m" role="alert"></p><div class="k"></div></div>';root.append(w);
 const $=s=>w.querySelector(s);

@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
-"""Lets http://goto/system restart or shut down the server, toggle the host firewall,
-and set screen brightness and speaker volume. The laptop's own brightness/volume keys are handled here too.
+"""Lets http://goto/system restart or shut down the server, toggle the host firewall and safe mode,
+set how often things are checked, and set screen brightness and speaker volume. The laptop's own brightness/volume keys are handled here too.
 Listens on a private socket that only the goto (Caddy) container can reach."""
 import ctypes, glob, hashlib, hmac, http.server, json, os, re, select, socketserver, struct, subprocess, threading, time, unicodedata
 SOCK = "/run/home-system/api.sock"
@@ -9,6 +9,12 @@ def run(*a, t=15):
     try: return subprocess.run(a, capture_output=True, text=True, timeout=t)
     except Exception as e: return subprocess.CompletedProcess(a, 1, "", str(e))
 def fw_on(): return run("systemctl", "is-active", "homefw.service").stdout.strip() == "active"
+SAFE = "/run/homesafe"   # there while safe mode is on (homesafe.service)
+def safe_on(): return os.path.isdir(SAFE)
+sl = threading.Lock()
+def set_safe(on):
+    with sl: run("systemctl", "enable" if on else "disable", "--now", "homesafe.service", t=30)   # enabled, so it is still on after a restart
+    return safe_on() == on
 def uptime():
     try: return int(float(open("/proc/uptime").read().split()[0]))
     except Exception: return None
@@ -88,6 +94,42 @@ def set_screen(d):
     with open(SCREEN + ".new", "w") as f: json.dump({"saver": s, "lock": l, "dark": k}, f)
     os.replace(SCREEN + ".new", SCREEN); return True
 
+# ---- how often things are checked, in seconds. home-map and home-readings read TIMES; the speed test's schedule is in its own .env ----
+TIMES = "/var/lib/home-system/times.json"; SPEED = "/opt/apps/speedtest"; DROPIN = "/etc/systemd/system/home-readings.timer.d/every.conf"
+CRON = {1800: "17,47 * * * *", 3600: "17 * * * *", 10800: "17 */3 * * *", 21600: "17 */6 * * *", 43200: "17 */12 * * *", 86400: "17 6 * * *"}
+CHOICES = {"speed": tuple(CRON), "server": (30, 60, 300), "devices": (10, 30, 60, 300)}
+tl = threading.Lock()
+def write(path, text, mode):
+    fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as f: os.fchmod(fd, mode); f.write(text)
+    os.replace(path + ".new", path)
+def times():
+    d = {"speed": None, "server": 60, "devices": 10}   # speed is None when someone wrote a schedule of their own in .env
+    try: d.update({k: v for k, v in json.load(open(TIMES)).items() if k in ("server", "devices") and v in CHOICES[k]})
+    except (OSError, ValueError, AttributeError): pass
+    try: now = re.search(r"^SPEEDTEST_SCHEDULE=(.*)$", open(SPEED + "/.env").read(), re.M)[1].strip().strip("\"'"); d["speed"] = next((k for k, v in CRON.items() if v == now), None)
+    except (OSError, TypeError): pass
+    return d
+def set_speed(s):
+    old = open(SPEED + "/.env").read(); new, n = re.subn(r"^SPEEDTEST_SCHEDULE=.*$", lambda m: "SPEEDTEST_SCHEDULE=" + CRON[s], old, flags=re.M)
+    if n != 1: return False
+    up = ("docker", "compose", "--project-directory", SPEED, "up", "-d", "--pull", "never", "-t", "5")   # the app reads its schedule only when it starts
+    write(SPEED + "/.env", new, 0o600); r = run(*up, t=60)
+    if r.returncode == 0: return True
+    print("speed test schedule:", r.stderr[-300:], flush=True); write(SPEED + "/.env", old, 0o600); run(*up, t=60); return False
+def set_times(d):
+    """Returns an error, or None when it worked."""
+    want = {k: d[k] for k in CHOICES if k in d}
+    if not want or any(type(v) is not int or v not in CHOICES[k] for k, v in want.items()): return "Bad request"
+    with tl:
+        now = times()
+        if want.get("speed", now["speed"]) != now["speed"] and not set_speed(want["speed"]): return "The speed test didn\u2019t take the new time. Nothing was changed."
+        new = {k: want.get(k, now[k]) for k in ("server", "devices")}; write(TIMES, json.dumps(new), 0o644)
+        if new["server"] != now["server"]:
+            os.makedirs(os.path.dirname(DROPIN), mode=0o755, exist_ok=True); os.chmod(os.path.dirname(DROPIN), 0o755)
+            write(DROPIN, f"# Written by home-system (gear, Refresh times)\n[Timer]\nOnUnitActiveSec=\nOnBootSec=30\nOnUnitActiveSec={new['server']}\n", 0o644)
+            run("systemctl", "daemon-reload"); run("systemctl", "restart", "home-readings.timer")
+
 # ---- display off during the screensaver; any key, touch or mouse movement lights it again ----
 dk = threading.Lock()
 def lit(on):
@@ -119,7 +161,7 @@ def dark():
             for fd in fds: os.close(fd)
             dk.release()
 
-# ---- The password is for restart, shut down, firewall, VPN, screen settings and choosing photos. The PIN only unlocks the laptop's own screen.
+# ---- The password is for restart, shut down, firewall, VPN, screen settings, refresh times and choosing photos. The PIN only unlocks the laptop's own screen.
 #      Changing it, or forgotten it? System page, Password: it asks for the server's own login password.
 #      Forgotten the PIN? sudo rm /var/lib/home-system/pin.json, then set a new one in the home page's screen settings ----
 PASS = "/var/lib/home-system/password.json"
@@ -172,11 +214,12 @@ class H(http.server.BaseHTTPRequestHandler):
         b = json.dumps(d).encode(); self.send_response(code)
         self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers()
         if self.command != "HEAD": self.wfile.write(b)
-    def state(self): return {"firewall": "on" if fw_on() else "off", "uptime": uptime(), "pinSet": os.path.exists(PIN), "passwordSet": os.path.exists(PASS)}
+    def state(self): return {"firewall": "on" if fw_on() else "off", "safe": safe_on(), "uptime": uptime(), "pinSet": os.path.exists(PIN), "passwordSet": os.path.exists(PASS)}
     def do_GET(self):
         if self.path in ("/state", "/", "/health"): return self.out(200, self.state())
         if self.path == "/levels": return self.out(200, levels())
         if self.path == "/screen": return self.out(200, screen())
+        if self.path == "/times": return self.out(200, times())
         self.out(404, {"error": "Not found"})
     do_HEAD = do_GET
     def do_POST(self):
@@ -213,12 +256,17 @@ class H(http.server.BaseHTTPRequestHandler):
             if not rec: return self.out(409, {"error": "Set a PIN first"})
             ok, err, code = pin_guard.check(client(self), lambda: matches(rec, body.get("pin", "")))
             return self.out(200, {"ok": True}) if ok else self.out(code, {"error": err})
-        if self.path in ("/reboot", "/poweroff", "/firewall", "/check-password", "/screen"):
+        if self.path in ("/reboot", "/poweroff", "/firewall", "/check-password", "/screen", "/times", "/safe"):
             rec = rec_of(PASS)
             if not rec: return self.out(409, {"error": "Create a System password on the System page first"})
             ok, err, code = guard.check(client(self), lambda: matches(rec, body.get("password", "")))
             if not ok: return self.out(code, {"error": err})
         if self.path == "/screen": return self.out(200, screen()) if set_screen(body) else self.out(400, {"error": "Bad request"})
+        if self.path == "/safe":
+            if not isinstance(body.get("on"), bool): return self.out(400, {"error": "Bad request"})
+            return self.out(200, self.state()) if set_safe(body["on"]) else self.out(500, {"error": "That didn\u2019t work. Safe mode is " + ("on" if safe_on() else "off") + "."})
+        if self.path == "/times":
+            err = set_times(body); return self.out(200, times()) if not err else self.out(400 if err == "Bad request" else 500, {"error": err})
         if self.path == "/check-password": return self.out(200, {"ok": True})  # home-vpn and home-extras ask this
         if self.path == "/reboot":
             self.out(202, {"ok": True, "action": "reboot"}); threading.Thread(target=power, args=("reboot",), daemon=True).start(); return

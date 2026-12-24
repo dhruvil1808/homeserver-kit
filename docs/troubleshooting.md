@@ -1,10 +1,11 @@
 # Troubleshooting
 
-Start with `sudo ./install.sh status` and `sudo ./install.sh check`. For faults over time: `sudo home-diag report 24`.
+Look at `http://goto/logs` first. On the server, start with `sudo ./install.sh status` and `sudo ./install.sh check`. For faults over time: `sudo home-diag report 24`.
 
 | Problem | Likely cause and fix |
 |---|---|
 | **No websites load at home** | The server or ad blocker is off. Set the router's DNS to `1.1.1.1` for now. Then: `systemctl status AdGuardHome` |
+| **No websites load, and safe mode is on** | Turn it off in the gear, at home, or on the server: `sudo systemctl disable --now homesafe` |
 | **`http://goto` doesn't open** | The device doesn't use the server's DNS. Reconnect it to Wi-Fi, and turn off "Private DNS" or iCloud Private Relay to test |
 | **The home page doesn't open just after a restart** | If the device has a second DNS server, it may have asked that one, and remembers the answer for a few minutes. Wait 5 minutes, or turn its Wi-Fi off and on |
 | **Jellyfin says "Invalid token" with the right password** | Two sign-ins at the same moment. Close the tab, open it again and tap Sign In once |
@@ -23,6 +24,7 @@ Start with `sudo ./install.sh status` and `sudo ./install.sh check`. For faults 
 | Part | Command |
 |---|---|
 | Firewall | `sudo systemctl disable --now homefw homefw-ipv6.timer` |
+| Safe mode | `sudo systemctl disable --now homesafe` |
 | Home page on the screen | `sudo systemctl disable --now home-lid home-display` |
 | Cable with Wi-Fi backup | `sudo systemctl disable --now home-net`, then restart |
 | SSH with keys only | `sudo rm /etc/ssh/sshd_config.d/10-keys-only.conf && sudo systemctl reload ssh` |

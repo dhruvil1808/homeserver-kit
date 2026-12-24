@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 """Keeps the firewall's list of home IPv6 ranges (set home6) equal to the ranges this server has now, because the router
-gets a new one from the internet provider now and then. Runs when homefw starts and every minute (homefw-ipv6.timer). Does nothing while homefw is off."""
+gets a new one from the internet provider now and then. Runs when homefw or homesafe (safe mode) starts and every minute (homefw-ipv6.timer). Does nothing for one that is off."""
 import ipaddress, json, re, subprocess, sys
 def run(*a, **k): return subprocess.run(a, capture_output=True, text=True, timeout=15, **k)
 def ranges(j):
@@ -12,9 +12,10 @@ def ranges(j):
             n = ipaddress.ip_network(f"{a['local']}/64", strict=False)
             if n.subnet_of(ipaddress.ip_network("2000::/3")): out.add(str(n))
     return out
-def main():
-    now = run("nft", "-j", "list", "set", "inet", "homefw", "home6")
-    if now.returncode: return 0   # firewall is off
+def main(): return max(update(t) for t in ("homefw", "homesafe"))
+def update(table):
+    now = run("nft", "-j", "list", "set", "inet", table, "home6")
+    if now.returncode: return 0   # off
     have = set()
     for x in json.loads(now.stdout)["nftables"]:
         for e in x.get("set", {}).get("elem", []):
@@ -23,7 +24,7 @@ def main():
     if got.returncode: return 1
     want = ranges(json.loads(got.stdout or "[]"))
     if not want or want == have: return 0   # no address for a moment, such as while changing from cable to Wi-Fi: keep the list
-    r = run("nft", "-f", "-", input="flush set inet homefw home6\nadd element inet homefw home6 { " + ", ".join(sorted(want)) + " }\n")
-    print("Home IPv6 range:", ", ".join(sorted(have)) or "none", "->", ", ".join(sorted(want)) if not r.returncode else "FAILED " + r.stderr, flush=True)
+    r = run("nft", "-f", "-", input=f"flush set inet {table} home6\nadd element inet {table} home6 {{ " + ", ".join(sorted(want)) + " }\n")
+    print(table, "home IPv6 range:", ", ".join(sorted(have)) or "none", "->", ", ".join(sorted(want)) if not r.returncode else "FAILED " + r.stderr, flush=True)
     return r.returncode
 if __name__ == "__main__": sys.exit(main())

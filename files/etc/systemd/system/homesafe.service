@@ -1,0 +1,15 @@
+[Unit]
+Description=Safe mode: home network only, no internet
+Documentation=file:/etc/homesafe.nft
+Before=network-pre.target
+Wants=network-pre.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# /run/homesafe tells the other services and the hub that safe mode is on
+RuntimeDirectory=homesafe
+ExecStart=/usr/sbin/nft -f /etc/homesafe.nft
+ExecStartPost=-/usr/local/sbin/homefw-ipv6
+ExecStop=/usr/sbin/nft delete table inet homesafe
+[Install]
+WantedBy=multi-user.target

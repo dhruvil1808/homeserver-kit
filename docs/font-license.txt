@@ -1,8 +1,13 @@
-﻿Copyright 2021 The Anek Project Authors (https://github.com/EkType/Anek)
+The fonts in files/opt/apps/goto/site/fonts, reduced to Latin letters:
+
+Inter: Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+Nunito: Copyright 2014 The Nunito Project Authors (https://github.com/googlefonts/nunito)
+Source Serif 4: Copyright 2014 The Source Serif 4 Project Authors (https://github.com/adobe-fonts/source-serif)
+JetBrains Mono: Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
-http://scripts.sil.org/OFL
+https://scripts.sil.org/OFL
 
 
 -----------------------------------------------------------

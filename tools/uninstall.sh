@@ -6,12 +6,12 @@ read -rp "Type remove to go on: " a; [ "$a" = remove ] || exit 1
 for d in /opt/apps/*/; do (cd "$d" && docker compose down 2>/dev/null); done
 for t in backup-system update-apps renew-goto-cert homefw-ipv6 home-readings; do systemctl disable -q --now $t.timer 2>/dev/null; done
 systemctl disable -q --now home-touch.path 2>/dev/null
-for s in home-net home-lid home-display home-fold home-touch home-system home-cam home-vpn home-extras home-map home-diag camera-secrets homefw AdGuardHome; do systemctl disable -q --now $s 2>/dev/null; done
+for s in homesafe home-logs home-net home-lid home-display home-fold home-touch home-system home-cam home-vpn home-extras home-map home-diag camera-secrets homefw AdGuardHome; do systemctl disable -q --now $s 2>/dev/null; done
 cd "$(dirname "$0")/../files" || exit 1
 find usr/local etc/systemd/system -maxdepth 4 -type f ! -path '*data.conf' ! -name media-drive-retry.service ! -name wait-for-quiet-tpm ! -name steady.conf | while read -r f; do rm -f "/$f"; done
-rm -f /etc/homefw.nft /etc/home-map.json /etc/network/interfaces.d/lan /etc/systemd/logind.conf.d/lid.conf /etc/udev/rules.d/90-touch-follows-screen.rules /etc/chromium/policies/managed/homescreen.json /etc/systemd/system/AdGuardHome.service /etc/systemd/resolved.conf.d/homeserver-kit.conf
+rm -rf /etc/systemd/system/home-readings.timer.d; rm -f /etc/homefw.nft /etc/homesafe.nft /etc/systemd/journald.conf.d/keep.conf /etc/home-map.json /etc/network/interfaces.d/lan /etc/systemd/logind.conf.d/lid.conf /etc/udev/rules.d/90-touch-follows-screen.rules /etc/chromium/policies/managed/homescreen.json /etc/systemd/system/AdGuardHome.service /etc/systemd/resolved.conf.d/homeserver-kit.conf
 [ -f /etc/samba/smb.conf.before-kit ] && mv /etc/samba/smb.conf.before-kit /etc/samba/smb.conf && systemctl restart smbd
-systemctl daemon-reload; systemctl restart systemd-resolved 2>/dev/null
+systemctl daemon-reload; systemctl restart systemd-journald; systemctl restart systemd-resolved 2>/dev/null
 echo "Removed. SSH still accepts keys only. Kept, delete them yourself if you want:"
 echo "  /opt/apps  /opt/AdGuardHome  /etc/homeserver-kit  /var/lib/home-system  /var/lib/home-extras  /srv/data (your files and backups)"
 [ -d /etc/network/interfaces.d ] && echo "If you used the cable with Wi-Fi backup, restart the computer now."

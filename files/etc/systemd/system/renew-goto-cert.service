@@ -2,6 +2,7 @@
 Description=Renew the goto certificate
 After=tailscaled.service docker.service network-online.target
 Wants=network-online.target
+ConditionPathExists=!/run/homesafe
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/renew-goto-cert

@@ -36,7 +36,7 @@ dns:
 querylog:
   enabled: true
   file_enabled: true
-  interval: 2160h
+  interval: 168h
   size_memory: 1000
 statistics:
   enabled: true

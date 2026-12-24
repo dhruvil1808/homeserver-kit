@@ -12,7 +12,9 @@ StateDirectory=home-map
 Restart=always
 RestartSec=5
 Nice=5
-CapabilityBoundingSet=
+# only to hear which Wi-Fi unit the cable goes to
+CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

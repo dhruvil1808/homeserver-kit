@@ -51,7 +51,7 @@ Repeat `next` until it says everything is done. It stops when it needs you. What
 | `data-drive` | Choose **keep** for a drive with files, or **erase** for an empty, encrypted one. Write the recovery key on paper |
 | `tailscale` | Open the link and sign in. Then follow [tailscale.md](tailscale.md) |
 | `passwords` | Choose the passwords. Use a different one for each |
-| `vpn` | Download a WireGuard file per country from your VPN provider and save it as `/opt/apps/proton/countries/japan.conf` |
+| `vpn` | Download a WireGuard file from your VPN service and save it as `/opt/apps/proton/countries/SERVICE--COUNTRY.conf`, such as `mullvad--japan.conf`. You can add more countries later on the VPN page |
 | `firewall` | Within 3 minutes, open a **new** connection and run `sudo ./install.sh keep-firewall`. Otherwise it turns itself off, so you can't lock yourself out |
 | `failover` | Be at the computer, because the connection drops for a moment |
 
@@ -114,14 +114,26 @@ Everybody on your home Wi-Fi can open the home page, so give visitors a guest ne
 
 Then test it. On a phone on the guest Wi-Fi, with mobile data and Tailscale off, websites should open, and the addresses of the server, router and camera should not.
 
+## The home page
+- **Edit** (or press and hold): move, resize, add and remove widgets. Clocks and weather have their own settings on the back: click them while editing. Each device keeps its own layout; Share and Use in the gear copy it to another one.
+- **The gear:** look and background, refresh times, firewall, safe mode, restart, passwords, and the server's screen if it has one. Changes to the server ask for the System password. Moving widgets, brightness and volume don't.
+- **Logs** (System page, or `http://goto/logs`): **Faults** lists what went wrong, in plain words. **Log** shows the messages behind it, after the System password. Both go back 7 days. Passwords, keys and names of websites are taken out where the page recognises them.
+
+**Safe mode** cuts the server and its apps off from the internet, for example if you suspect a break-in. The home page, films and cameras keep working at home. Know this before you use it:
+- Ad blocking, the VPN, weather, updates and access from outside stop.
+- **The server then doesn't look up websites.** If it is the only DNS server your router hands out, websites stop loading at home until you turn safe mode off or change the router's DNS.
+- Devices with Tailscale on can't open websites until Tailscale is turned off on them.
+- You can only turn it off at home. It stays on after a restart.
+
 ## Everyday use
 | To | Do |
 |---|---|
 | Add films or photos | Connect to `smb://SERVER_ADDRESS` (Mac) or `\\SERVER_ADDRESS` (Windows), then open Home |
 | Change a setting | `./setup.sh`, then run the affected step again |
-| Change the System password | System page, Password. It asks for the server's login password |
+| Change the System password | The gear, System. It asks for the server's login password |
 | Set a forgotten PIN again | `sudo home-password pin` |
 | Change the camera's password | On the camera first, then `sudo camera-secrets set` |
-| See what went wrong | `sudo home-diag report 24` |
-| Update the kit | `git pull`, then run the steps that changed |
+| See what went wrong | `http://goto/logs`, or `sudo home-diag report 24` |
+| Add or remove a VPN country | VPN page, Edit |
+| Update the kit | `git pull`, then `sudo ./install.sh run` for `apps`, `hub`, `camera`, `vpn`, `upkeep`, `firewall` and `display`, if you use them. After `vpn`, the exit node in Tailscale is called `vpn` |
 | Restore a backup | Read `/srv/data/.system-backup/HOW-TO-RESTORE.txt` |

@@ -1,12 +1,57 @@
 #!/usr/bin/python3 -I
-"""Lets http://goto/vpn switch the Proton country. Listens on a private socket that only the goto container can reach."""
-import http.client, http.server, json, os, re, socket, socketserver, subprocess, threading, time
+"""Lets http://goto/vpn switch the country and add or remove countries (WireGuard files) of any VPN service.
+Each file is countries/<service>--<country>.conf, such as surfshark--japan.conf. One is used at a time. Listens on a private socket that only the goto container can reach."""
+import http.client, http.server, ipaddress, json, os, re, socket, socketserver, subprocess, threading, time
 B = "/opt/apps/proton"; SOCK = "/run/home-vpn/api.sock"; HOSTS = {"goto", "@@TS_HOST@@", "goto.internal", "@@LAN_IP@@", "@@NAME@@", "@@TS_IP@@"}
 lock = threading.Lock(); S = {"switching": None, "error": None, "seen": None, "at": 0}
 def run(*a, t=15):
     try: return subprocess.run(a, capture_output=True, text=True, timeout=t)
     except subprocess.TimeoutExpired: return subprocess.CompletedProcess(a, 1, "", "timeout")
-def countries(): return sorted(f[:-5] for f in os.listdir(B + "/countries") if re.fullmatch(r"[a-z0-9-]+\.conf", f))
+PART = r"[a-z0-9]+(?:-[a-z0-9]+)*"; ID = PART + "--" + PART; ROOM = 20
+def countries(): return sorted((f[:-5] for f in os.listdir(B + "/countries") if re.fullmatch(ID + r"\.conf", f)), key=lambda i: i.split("--")[::-1])
+def slug(t): return "-".join(re.findall(r"[a-z0-9]+", str(t).lower()))
+COMPANIES = ["Proton", "Surfshark", "NordVPN", "Mullvad", "Windscribe", "IVPN", "AirVPN"]   # suggestions; the page also takes another name
+def write(path, text):
+    fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f: f.write(text); f.flush(); os.fsync(f.fileno())
+    os.replace(path + ".new", path)
+def mend():
+    """Files may be saved by hand with only the country's name. The service is then shown as VPN."""
+    d = B + "/countries"; os.makedirs(d, mode=0o700, exist_ok=True)
+    for f in os.listdir(d):
+        if re.fullmatch(PART + r"\.conf", f): os.rename(f"{d}/{f}", f"{d}/vpn--{f}")
+    c = current()
+    if c and c != "off" and "--" not in c and f"vpn--{c}" in countries(): write(B + "/active-country", f"vpn--{c}")
+class Bad(Exception): pass
+def wireguard(text):
+    """Reads a WireGuard file strictly and returns a new one with only the known, checked lines."""
+    got = {"interface": {}, "peer": {}}; part = None; peers = 0
+    for line in text.splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line: continue
+        m = re.fullmatch(r"\[(\w+)\]", line)
+        if m:
+            part = m[1].lower(); peers += part == "peer"
+            if part not in got or peers > 1: raise Bad("This isn't a WireGuard file for one server")
+            continue
+        k, eq, v = line.partition("=")
+        if part is None or not eq: raise Bad("This isn't a WireGuard file")
+        got[part][k.strip().lower()] = v.strip()
+    i, p = got["interface"], got["peer"]; key = r"[A-Za-z0-9+/]{43}="
+    if not re.fullmatch(key, i.get("privatekey", "")): raise Bad("The private key is missing from this file")
+    if not re.fullmatch(key, p.get("publickey", "")): raise Bad("The server's public key is missing from this file")
+    if p.get("presharedkey") and not re.fullmatch(key, p["presharedkey"]): raise Bad("The preshared key in this file isn't valid")
+    v4 = []
+    for a in i.get("address", "").split(","):
+        try: n = ipaddress.ip_interface(a.strip())
+        except ValueError: raise Bad("The address in this file isn't valid")
+        if n.version == 4: v4.append(str(n))
+    if not v4: raise Bad("This file has no IPv4 address")
+    host, _, port = p.get("endpoint", "").rpartition(":")
+    if ":" in host: raise Bad("This file uses an IPv6 server. Choose one with IPv4")
+    if not re.fullmatch(r"(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?", host) or not re.fullmatch(r"[0-9]{1,5}", port) or not 0 < int(port) < 65536: raise Bad("The server address is missing from this file")
+    psk = f"PresharedKey = {p['presharedkey']}\n" if p.get("presharedkey") else ""
+    return f"[Interface]\nPrivateKey = {i['privatekey']}\nAddress = {', '.join(v4)}\n\n[Peer]\nPublicKey = {p['publickey']}\n{psk}AllowedIPs = 0.0.0.0/0\nEndpoint = {host}:{port}\n"
 def current():
     try: return open(B + "/active-country").read().strip()
     except OSError: return None
@@ -28,7 +73,7 @@ def switch(c):
                 time.sleep(2)
             else: continue
             S["error"] = None if want == c else f"{c} did not connect"; return
-        S["error"] = "Proton did not turn off" if c == "off" else "Proton did not connect"
+        S["error"] = "The VPN did not turn off" if c == "off" else "The VPN did not connect"
     except Exception as e: S["error"] = "Switching failed"; print("switch:", e, flush=True)
     finally:
         S["switching"] = None; lock.release()
@@ -39,6 +84,7 @@ def password_ok(pw, who):
         c.request("POST", "/check-password", json.dumps({"password": str(pw)[:64]}), {"X-Home": "1", "X-Forwarded-For": who})
         r = c.getresponse(); d = json.loads(r.read()); return r.status == 200 and d.get("ok") is True, r.status, d.get("error")
     except Exception as e: print("password check:", e, flush=True); return False, 503, "The password can't be checked right now"
+def safe(): return os.path.isdir("/run/homesafe")   # safe mode: no internet
 class H(http.server.BaseHTTPRequestHandler):
     timeout = 20
     def address_string(self): return "goto"
@@ -50,22 +96,54 @@ class H(http.server.BaseHTTPRequestHandler):
         off = current() == "off"
         if off and not S["switching"]: S["seen"] = None; S["at"] = 0
         elif not S["switching"] and time.time() - S["at"] > 45: look()
-        return {"off": off, "current": current(), "countries": countries(), "switching": S["switching"], "connected": bool(S["seen"]) and not S["switching"], "location": S["seen"], "error": S["error"]}
+        return {"safe": safe(), "off": off, "current": current(), "countries": countries(), "companies": COMPANIES, "room": ROOM - len(countries()), "switching": S["switching"], "connected": bool(S["seen"]) and not S["switching"], "location": S["seen"], "error": S["error"]}
     def do_GET(self):
-        d = self.state(); self.out(200 if self.path != "/health" or d["connected"] or d["switching"] or d["off"] else 503, d)
+        d = self.state(); self.out(200 if self.path != "/health" or d["connected"] or d["switching"] or d["off"] or d["safe"] else 503, d)
     do_HEAD = do_GET
     def do_POST(self):
         # Only our own page can send this: other sites can't set this header or use our host name.
         if self.headers.get("X-Home") != "1" or self.headers.get("Host", "").split(":")[0].lower() not in HOSTS: return self.out(403, {"error": "Not allowed"})
         if self.path == "/api/screen":  # Caddy only passes this on from the laptop itself
             self.out(202, {"screen": "text"}); run("systemctl", "stop", "--no-block", "home-display"); return
-        try: body = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1000))); c = body["country"]; pw = body.get("password", "")
+        try:
+            n = int(self.headers.get("Content-Length", 0))
+            if not 0 < n <= 12000: raise ValueError
+            body = json.loads(self.rfile.read(n)); pw = body.get("password", "")
+            if self.path in ("/api/vpn/add", "/api/vpn/remove"): return self.manage(self.path[9:], body, pw)
+            if self.path != "/api/vpn": return self.out(404, {"error": "Not found"})
+            c = body["country"]
         except Exception: return self.out(400, {"error": "Bad request"})
+        if safe(): return self.out(409, {"error": "Safe mode is on. Turn it off first."})
         if c != "off" and c not in countries(): return self.out(400, {"error": "Unknown country"})
         ok, code, why = password_ok(pw, self.headers.get("X-Forwarded-For", "?").split(",")[-1].strip())
         if not ok: return self.out(code if code >= 400 else 503, {"error": why or "Wrong password"})
         if not lock.acquire(blocking=False): return self.out(409, {"error": "Already switching"})
         S.update(switching=c, error=None); threading.Thread(target=switch, args=(c,), daemon=True).start(); self.out(202, {"switching": c})
+    def manage(self, what, d, pw):
+        """Add and remove. Everything is checked before the password, and nothing is written before it."""
+        if what == "add":
+            co, land = slug(d.get("company", "")), slug(d.get("name", ""))
+            if not co or len(co) > 20: return self.out(400, {"error": "Choose the VPN service"})
+            if not land or len(land) > 30 or land == "off": return self.out(400, {"error": "Type the country's name"})
+            name = f"{co}--{land}"
+            if name in countries(): return self.out(400, {"error": "That country is already there for this service"})
+            if len(countries()) >= ROOM: return self.out(400, {"error": f"There is room for {ROOM}. Remove one first"})
+            try: conf = wireguard(str(d.get("file", "")))
+            except Bad as e: return self.out(400, {"error": str(e)})
+        else:
+            name = d.get("name")
+            if name not in countries(): return self.out(400, {"error": "Unknown country"})
+        ok, code, why = password_ok(pw, self.headers.get("X-Forwarded-For", "?").split(",")[-1].strip())
+        if not ok: return self.out(code if code >= 400 else 503, {"error": why or "Wrong password"})
+        if not lock.acquire(blocking=False): return self.out(409, {"error": "The VPN is busy. Try again in a moment"})
+        try:
+            if what == "add": write(f"{B}/countries/{name}.conf", conf)
+            elif current() == name: return self.out(409, {"error": "This country is in use. Turn the VPN off or switch first"})
+            else: os.unlink(f"{B}/countries/{name}.conf")
+        except OSError as e: print(what + ":", type(e).__name__, flush=True); return self.out(500, {"error": "That didn't save"})
+        finally: lock.release()
+        self.out(200, {"countries": countries(), "room": ROOM - len(countries())})
 class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
+mend()
 if os.path.exists(SOCK): os.unlink(SOCK)
 os.umask(0o177); Srv(SOCK, H).serve_forever()

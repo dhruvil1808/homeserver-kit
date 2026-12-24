@@ -1,0 +1,51 @@
+#!/usr/sbin/nft -f
+# Safe mode: the server talks to the home network only. Separate from homefw, so turning the firewall off doesn't end it.
+# There is no "established" rule on purpose: connections that were already open are cut too.
+# Tailscale's own packets from outside are blocked here like all others, so what still comes out of tailscale0 is from a device at home.
+add table inet homesafe
+delete table inet homesafe
+table inet homesafe {
+  # the home's own IPv6 range, filled in by homefw-ipv6 because it changes
+  set home6 { type ipv6_addr; flags interval; }
+  chain refuse {
+    # refused, not ignored, so apps get an error at once instead of waiting. The ad blocker then answers with an error and devices ask their other DNS server
+    meta l4proto tcp reject with tcp reset
+    reject with icmpx admin-prohibited
+  }
+  chain input {
+    type filter hook input priority -20; policy drop;
+    iifname { "lo", "tailscale0", "docker0" } accept
+    iifname "br-*" accept
+    ip saddr @@LAN_NET@@ accept
+    ip6 saddr { ::, fe80::/10 } accept
+    ip6 saddr @home6 accept
+  }
+  chain output {
+    type filter hook output priority -20; policy accept;
+    oifname { "lo", "tailscale0", "docker0" } accept
+    oifname "br-*" accept
+    ip daddr { @@LAN_NET@@, 224.0.0.0/24, 239.255.255.250, 255.255.255.255 } accept
+    ip6 daddr { fe80::/10, ff02::/16 } accept
+    ip6 daddr @home6 accept
+    jump refuse
+  }
+  chain forward {
+    type filter hook forward priority -20; policy accept;
+    # to an app: only from home or from another app
+    oifname { "tailscale0", "docker0" } goto inside
+    oifname "br-*" goto inside
+    # to the network: only the home network
+    ip daddr @@LAN_NET@@ accept
+    ip6 daddr fe80::/10 accept
+    ip6 daddr @home6 accept
+    jump refuse
+  }
+  chain inside {
+    iifname { "tailscale0", "docker0" } accept
+    iifname "br-*" accept
+    ip saddr @@LAN_NET@@ accept
+    ip6 saddr fe80::/10 accept
+    ip6 saddr @home6 accept
+    drop
+  }
+}

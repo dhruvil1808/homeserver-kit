@@ -1,15 +1,24 @@
 # What was tested
 
-The kit was made from a home server in daily use, then installed from nothing on a fresh Debian 13 virtual machine (ARM, 2.5 GB of memory), with a pretend router, phone and camera on a separate network.
+The kit was made from a home server in daily use. Each version was installed from nothing on a fresh Debian 13 virtual machine (ARM, 3 GB of memory or less), with a pretend router, phone and camera on a separate network.
 
-## Worked on the test machine
-- Setup, including wrong answers, and all steps except the ones below
-- The data drive: refusing the system drive and a mistyped name, encrypting, the recovery key
-- Encrypted swap, and everything starting again by itself after a restart
-- The firewall undoing itself when nobody confirms it, and the apps' own ports being closed to the home network
+## Worked with this version
+- Setup, and all steps except the ones below. Then every step a second time
+- Everything starting again by itself after a restart, with the encrypted data drive
+- The home, System, Network and Logs pages in Chrome and in Safari's engine, with all optional parts and with none
+- Safe mode: the server and an app lost the internet, the pages and films still opened from the pretend phone, and all came back afterwards
+- The log and refresh times refusing without the password, and the test passwords not appearing in the log
+- Adding and removing a VPN country, with a made-up file
+- The firewall: only the five intended ports open to the home network
+- A backup, the home page on the computer's own screen, and `install.sh check`
+
+## Worked with the first version, not repeated
+- Wrong answers in setup, refusing the system drive and a mistyped name, encrypted swap
+- The firewall undoing itself when nobody confirms it
 - The person-only steps refusing to run without a real terminal
-- Running every step a second time, and removing the kit again
-- The first backup, the home page on the computer's own screen, and `install.sh check`
+- Removing the kit. `tools/uninstall.sh` now also removes safe mode and the Logs service, and that part is untested
+
+Updating a server from the first version to this one wasn't tested either.
 
 ## Only used on the original server, not tested with the kit
 - Tailscale after signing in: certificate, exit node, access rules. The test used a stand-in after the sign-in link

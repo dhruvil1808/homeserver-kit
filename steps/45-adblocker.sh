@@ -2,7 +2,8 @@
 # who: agent
 # Downloads AdGuard Home, checks it against the published checksums and installs its settings.
 wanted(){ :; }
-finished(){ active AdGuardHome && curl -s -m 5 -o /dev/null "http://127.0.0.1:3000/login.html"; }
+lists(){ [ -n "$(find /opt/AdGuardHome/data/filters -name "[0-9]*.txt" -size +10k 2>/dev/null | head -1)" ]; }   # without a block list it runs, but blocks nothing
+finished(){ active AdGuardHome && lists && curl -s -m 5 -o /dev/null "http://127.0.0.1:3000/login.html"; }
 perform(){
   [ -s "$STATE/adguard.hash" ] || person "First the passwords: sudo ./install.sh run passwords"
   local t f u; f="AdGuardHome_linux_$(dpkg --print-architecture).tar.gz"; u=https://github.com/AdguardTeam/AdGuardHome/releases/latest/download
@@ -21,5 +22,12 @@ perform(){
     python3 -Ic 'import sys;p="/opt/AdGuardHome/AdGuardHome.yaml";t=open(p).read().replace("PASSWORD_HASH",open(sys.argv[1]).read().strip());open(p,"w").write(t)' "$STATE/adguard.hash"
   fi
   [ -f /etc/systemd/system/AdGuardHome.service ] || /opt/AdGuardHome/AdGuardHome -s install >/dev/null 2>&1
-  systemctl enable -q AdGuardHome; systemctl restart AdGuardHome; wait_for "AdGuard Home" 20 finished
+  systemctl enable -q AdGuardHome; active AdGuardHome || systemctl start AdGuardHome
+  if ! lists; then   # AdGuard Home gives up quickly on a slow connection, so the first list is fetched here
+    say "downloading the block list"; t=$(mktemp)
+    if curl -fsSL --retry 5 --retry-all-errors --connect-timeout 15 -m 600 -o "$t" https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt && [ "$(grep -c '^||' "$t")" -gt 1000 ]
+    then systemctl stop AdGuardHome; install -d -m 700 /opt/AdGuardHome/data /opt/AdGuardHome/data/filters; install -m 600 "$t" /opt/AdGuardHome/data/filters/1.txt; rm -f "$t"
+    else rm -f "$t"; stop "The block list could not be downloaded, so ads are not blocked yet. Run this step again later"; fi
+  fi
+  systemctl restart AdGuardHome; wait_for "AdGuard Home" 20 finished
 }

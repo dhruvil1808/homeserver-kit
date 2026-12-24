@@ -1,10 +1,10 @@
 #!/usr/bin/python3 -I
-"""Checks the internet, main router and the Decos every 10 seconds for the network strip on goto/home.
+"""Checks the internet, main router and the Decos every 10 seconds (or as chosen in the hub's settings) for the network strip on goto/home.
 Devices are listed in /etc/home-map.json and found by hardware address, so it doesn't matter if their IP changes.
 Writes network.json (states and recent drops only, no addresses).
 Also finds the CCTV camera the same way and writes its current address to camera-ip, which go2rtc reads each time it
 connects (/opt/apps/go2rtc/camera.sh), and checks that the server's drives are present and writable."""
-import concurrent.futures as cf, glob, json, os, re, subprocess, time
+import concurrent.futures as cf, glob, json, os, re, socket, subprocess, threading, time
 E = os.environ.get
 CONF = json.load(open(E("MAP_CONF", "/etc/home-map.json"))); OUT = E("MAP_OUT", "/run/home-map/network.json"); LOG = E("MAP_LOG", "/var/lib/home-map/events.json")
 GW, NET = CONF["router"], CONF["router"].rsplit(".", 1)[0] + "."; DECOS = CONF["decos"]
@@ -28,19 +28,33 @@ def link():
     for d in glob.glob("/sys/class/net/*"):
         n = os.path.basename(d)
         if n.startswith(("en", "eth", "wl")) and re.search(r"\b" + re.escape(NET), run("ip", "-4", "-o", "addr", "show", n).stdout): return "Wi-Fi" if n.startswith("wl") else "Cable"
-def via(lk):
-    """Which Deco the server's own Wi-Fi is joined to. A Deco's Wi-Fi addresses share its middle digits and are a few above its own."""
-    if lk != "Wi-Fi": return None
-    for d in glob.glob("/sys/class/net/wl*"):
-        m = re.search(r"Connected to (\S+)", run("/usr/sbin/iw", "dev", os.path.basename(d), "link").stdout)
-        if m:
-            b = [int(x, 16) for x in m[1].split(":")]
-            for x in DECOS:
-                a = [int(y, 16) for y in x["mac"].split(":")]
-                if a[2:5] == b[2:5] and 0 <= b[5] - a[5] < 8: return x["id"]
+def deco(mac):
+    """The Deco an address belongs to. A Deco's other addresses share its middle digits and are a few above its own."""
+    b = [int(x, 16) for x in mac.split(":")]
+    for x in DECOS:
+        a = [int(y, 16) for y in x["mac"].split(":")]
+        if a[2:5] == b[2:5] and 0 <= b[5] - a[5] < 8: return x["id"]
 def wwid(p):
     try: return open(p).read().strip()
     except OSError: return None   # DVD drives have none
+HEARD = {}
+def listen():
+    """Decos announce themselves (IEEE 1905, type 0x893a) a few times a second to whatever is on their cable, and don't pass on each other's."""
+    while True:
+        try:
+            with socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(0x893a)) as s:
+                while True:
+                    a = s.recvfrom(64)[1]
+                    if a[0].startswith(("en", "eth")) and len(a[4]) == 6 and (x := deco(a[4].hex(":"))): HEARD[x] = time.monotonic()
+        except OSError as e: print("Can't listen on the cable:", e, flush=True); time.sleep(60)
+def via(lk):
+    """Which Deco the server is connected to. On the cable: the only one heard in the last 15 seconds; none or several means it isn't known."""
+    if lk == "Cable":
+        near = [x for x, t in list(HEARD.items()) if time.monotonic() - t < 15]; return near[0] if len(near) == 1 else None
+    if lk != "Wi-Fi": return None
+    for d in glob.glob("/sys/class/net/wl*"):
+        m = re.search(r"Connected to (\S+)", run("/usr/sbin/iw", "dev", os.path.basename(d), "link").stdout)
+        if m and (x := deco(m[1])): return x
 def drive(d):
     """Present in the machine, in use, and not switched to read-only by the system after an error."""
     try:
@@ -56,16 +70,26 @@ def note_camera(ip):
     if ip and ip != old:
         with open(CAMOUT + ".new", "w") as f: f.write(ip + "\n")
         os.chmod(CAMOUT + ".new", 0o644); os.replace(CAMOUT + ".new", CAMOUT); print("Camera address is now", ip, flush=True)
+TIMES = E("MAP_TIMES", "/var/lib/home-system/times.json")
+def every():
+    try: n = json.load(open(TIMES))["devices"]; return n if type(n) is int and 10 <= n <= 300 else 10
+    except (OSError, ValueError, KeyError, TypeError): return 10
+def rest(t0, miss):
+    """Waits for the next round. A first miss is checked again after 10 seconds, and a newly chosen time counts at once."""
+    time.sleep(1)
+    while (left := (10 if 1 in miss.values() else every()) - (time.monotonic() - t0)) > 0: time.sleep(min(left, 5))
+SAFE = E("MAP_SAFE", "/run/homesafe")
 def item(x, st): return {"id": x["id"], "name": x["name"], **(st.get(x["id"]) or {})}
 def load():
     try: return json.load(open(LOG))
     except (OSError, ValueError): return {"state": {}, "events": []}
 def main():
-    db = load(); st = db["state"]; miss = {}; where = {}; swept = -1e9; pool = cf.ThreadPoolExecutor(32)
+    db = load(); st = db["state"]; miss = {}; where = {}; swept = -1e9; pool = cf.ThreadPoolExecutor(32); threading.Thread(target=listen, daemon=True).start()
     while True:
         t0 = time.monotonic(); lk = link(); seen = neighbours()
         for d in FIND: where[d["id"]] = seen.get(d["mac"], where.get(d["id"]))
-        jobs = {"router": pool.submit(ping, GW), "internet": pool.submit(lambda: ping("1.1.1.1") or ping("9.9.9.9"))}
+        safe = os.path.isdir(SAFE); jobs = {"router": pool.submit(ping, GW)}
+        if not safe: jobs["internet"] = pool.submit(lambda: ping("1.1.1.1") or ping("9.9.9.9"))   # in safe mode no internet is not a fault
         for d in FIND: jobs[d["id"]] = pool.submit(answers, d, where[d["id"]]) if d.get("quiet") else pool.submit(ping, where[d["id"]])
         ok = {k: j.result() for k, j in jobs.items()}; lk = lk and link()
         if not lk: ok = {}   # with no connection of its own the server cannot judge the others
@@ -86,8 +110,8 @@ def main():
             db["events"] = [e for e in db["events"] if now - e["to"] < 7 * 86400][:60]
             with open(LOG + ".new", "w") as f: json.dump(db, f)
             os.replace(LOG + ".new", LOG)
-        d = {"time": now, "link": lk, "via": via(lk), "internet": st.get("internet"), "router": st.get("router"), "decos": [{"id": x["id"], "name": x["name"], "kind": x.get("kind", "deco"), "short": x.get("short"), "note": x.get("note"), **(st.get(x["id"]) or {})} for x in DECOS], "camera": item(CAM, st) if CAM else None, "drives": [item(x, st) for x in DRIVES], "events": db["events"][:30]}
+        d = {"time": now, "safe": safe, "every": every(), "link": lk, "via": via(lk), "internet": st.get("internet"), "router": st.get("router"), "decos": [{"id": x["id"], "name": x["name"], "kind": x.get("kind", "deco"), "short": x.get("short"), "note": x.get("note"), **(st.get(x["id"]) or {})} for x in DECOS], "camera": item(CAM, st) if CAM else None, "drives": [item(x, st) for x in DRIVES], "events": db["events"][:30]}
         with open(OUT + ".new", "w") as f: json.dump(d, f)
         os.chmod(OUT + ".new", 0o644); os.replace(OUT + ".new", OUT)
-        time.sleep(max(1, 10 - (time.monotonic() - t0)))
+        rest(t0, miss)
 main()

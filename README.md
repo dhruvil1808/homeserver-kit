@@ -6,9 +6,11 @@ Turns a spare laptop or PC into a private home server, step by step.
 |---|---|
 | Ad blocking for every device at home | AdGuard Home |
 | Your films, shows and photos | Jellyfin |
-| One home page for everything, at `http://goto` | Caddy and small programs in this kit |
+| One home page for everything, at `http://goto`, with widgets you place yourself | Caddy and small programs in this kit |
 | Secure access from anywhere, nothing open on your router | Tailscale |
 | A map of your home network, monitoring and speed tests | This kit, Uptime Kuma, Speedtest Tracker |
+| Faults in plain words, and the logs of the server and its apps for 7 days | This kit |
+| Safe mode: one switch that cuts the server off from the internet | This kit |
 | File sharing | Samba |
 | Nightly backups, weekly updates that undo themselves if an app breaks | This kit, Borg |
 | Optional: CCTV live view, VPN exit node, wall display with screensaver, cable with Wi-Fi backup | go2rtc, gluetun, Chromium, this kit |
@@ -38,8 +40,7 @@ sudo ./install.sh check         # test the result
 - **It changes the whole computer**: SSH, firewall, DNS, drives. Use a fresh Debian, not a computer with other jobs.
 - **When this server is off, websites may stop loading at home**, because your router sends lookups to it. The guide says how to undo that quickly.
 - **The backup is inside the same computer.** Keep another copy of photos and documents elsewhere.
-- Everyone on your home network can see the home page and edit the family board. Restarting, cameras, VPN and settings need a password.
-- **It is a snapshot.** The original server has changed since: movable widgets, a safe mode without internet, a page for logs and faults, and VPN countries from several services at once aren't in the kit.
+- Everyone on your home network can see the home page and edit the family board. Restarting, cameras, VPN, logs and settings need a password.
 - **What was tested:** see [docs/tested.md](docs/tested.md). Some parts could only be tested on the original server.
 
 ## In this folder
@@ -54,7 +55,7 @@ sudo ./install.sh check         # test the result
 | `files/` | Everything that goes on the server. `@@NAME@@` is filled in from your settings |
 
 ## Credits
-The font is Anek by Ek Type, under the SIL Open Font License ([licence](docs/font-license.txt)). AdGuard Home, Jellyfin, Uptime Kuma, Speedtest Tracker, go2rtc, gluetun, Caddy, Tailscale and Borg are separate projects with their own licences. The kit downloads them and is not connected to them.
+The fonts are Inter, Nunito, Source Serif 4 and JetBrains Mono, under the SIL Open Font License ([licence](docs/font-license.txt)). AdGuard Home, Jellyfin, Uptime Kuma, Speedtest Tracker, go2rtc, gluetun, Caddy, Tailscale and Borg are separate projects with their own licences. The kit downloads them and is not connected to them.
 
 ## Licence
-[MIT](LICENSE): use and change it freely, at your own risk. The font has its own licence, see Credits.
+[MIT](LICENSE): use and change it freely, at your own risk. The fonts have their own licence, see Credits.

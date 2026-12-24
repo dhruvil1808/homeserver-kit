@@ -1,18 +1,27 @@
 #!/usr/bin/python3 -I
-# Usage: proton-use <country>   Switches the Proton VPN to countries/<country>.conf
+# Usage: proton-use <service>--<country>   Switches the VPN to countries/<service>--<country>.conf. The country alone is enough when only one service has it
 #        proton-use off         Stops it. It stays off, also after a restart, until a country is chosen
-import os, re, subprocess, sys
+import ipaddress, os, re, socket, subprocess, sys
 B = "/opt/apps/proton"; have = sorted(f[:-5] for f in os.listdir(B + "/countries") if re.fullmatch(r"[a-z0-9-]+\.conf", f))
 if sys.argv[1:] == ["off"]:
     rc = subprocess.run(["docker", "compose", "stop"], cwd=B).returncode
     if rc == 0: open(B + "/active-country", "w").write("off")
     sys.exit(rc)
+if len(sys.argv) > 1 and sys.argv[1] not in have:
+    same = [h for h in have if h.endswith("--" + sys.argv[1])]
+    if len(same) == 1: sys.argv[1] = same[0]
 if len(sys.argv) < 2 or sys.argv[1] not in have: sys.exit("Choose one of: " + ", ".join(have + ["off"]))
 c = dict(re.findall(r"(?m)^\s*(\w+)\s*=\s*(.+?)\s*$", open(f"{B}/countries/{sys.argv[1]}.conf").read()))
 host, port = c["Endpoint"].rsplit(":", 1)
+try: ipaddress.ip_address(host)
+except ValueError:   # some companies give a name; the VPN app needs the number
+    try: host = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_DGRAM)[0][4][0]
+    except OSError: sys.exit("Can't find the address of the VPN server")
+    if not ipaddress.ip_address(host).is_global: sys.exit("The VPN server's address isn't on the internet")
+psk = f"WIREGUARD_PRESHARED_KEY={c['PresharedKey']}\n" if c.get("PresharedKey") else ""
 v4 = ",".join(a.strip() for a in c["Address"].split(",") if ":" not in a)
 os.umask(0o077)
 with open(B + "/active.env.tmp", "w") as f:
-    f.write(f"WIREGUARD_PRIVATE_KEY={c['PrivateKey']}\nWIREGUARD_PUBLIC_KEY={c['PublicKey']}\nWIREGUARD_ENDPOINT_IP={host}\nWIREGUARD_ENDPOINT_PORT={port}\nWIREGUARD_ADDRESSES={v4}\nWIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL=25s\n")
+    f.write(f"WIREGUARD_PRIVATE_KEY={c['PrivateKey']}\nWIREGUARD_PUBLIC_KEY={c['PublicKey']}\n{psk}WIREGUARD_ENDPOINT_IP={host}\nWIREGUARD_ENDPOINT_PORT={port}\nWIREGUARD_ADDRESSES={v4}\nWIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL=25s\n")
 os.replace(B + "/active.env.tmp", B + "/active.env"); open(B + "/active-country", "w").write(sys.argv[1])
 if "--no-start" not in sys.argv: sys.exit(subprocess.run(["docker", "compose", "up", "-d", "--force-recreate"], cwd=B).returncode)

@@ -53,7 +53,7 @@ Pages that change something need the header `X-Home` and a known host name, so o
 ## Known limits
 1. **A stolen computer.** Unless you encrypted the system drive when installing Debian, somebody with the whole computer can get at its data, also on the encrypted data drive, because that unlocks by itself.
 2. **Backups are in the same computer,** and don't include films and photos.
-3. **People on your Wi-Fi are trusted** with the home page, family board, volume and brightness. Use guest Wi-Fi for visitors.
+3. **People on your Wi-Fi are trusted** with the home page, family board, volume and brightness. Use guest Wi-Fi for visitors, and test that it is kept apart ([guide](guide.md#guests)).
 4. **Apps follow the newest version.** An update that is harmful but works would be installed.
-5. **The ad blocker keeps 90 days of lookups.** Shorten that in its settings if you like.
+5. **The ad blocker keeps 90 days of lookups.** Shorten that on its page: Settings, General settings, Query logs configuration. It deletes a whole file at a time, so entries can stay up to twice as long as you choose.
 6. Cameras usually send their video unencrypted inside the home.

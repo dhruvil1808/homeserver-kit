@@ -6,6 +6,8 @@ Start with `sudo ./install.sh status` and `sudo ./install.sh check`. For faults 
 |---|---|
 | **No websites load at home** | The server or ad blocker is off. Set the router's DNS to `1.1.1.1` for now. Then: `systemctl status AdGuardHome` |
 | **`http://goto` doesn't open** | The device doesn't use the server's DNS. Reconnect it to Wi-Fi, and turn off "Private DNS" or iCloud Private Relay to test |
+| **The home page doesn't open just after a restart** | If the device has a second DNS server, it may have asked that one, and remembers the answer for a few minutes. Wait 5 minutes, or turn its Wi-Fi off and on |
+| **Jellyfin says "Invalid token" with the right password** | Two sign-ins at the same moment. Close the tab, open it again and tap Sign In once |
 | **Certificate warning** | You opened an IP address. Use `http://goto` or the Tailscale name |
 | **Can't connect with SSH** | Wait 3 minutes: a firewall that wasn't confirmed turns off. Otherwise use the server's own keyboard |
 | **`tailscale` keeps asking for HTTPS** | Admin console, DNS: turn on MagicDNS and HTTPS Certificates |

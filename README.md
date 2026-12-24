@@ -39,6 +39,7 @@ sudo ./install.sh check         # test the result
 - **When this server is off, websites may stop loading at home**, because your router sends lookups to it. The guide says how to undo that quickly.
 - **The backup is inside the same computer.** Keep another copy of photos and documents elsewhere.
 - Everyone on your home network can see the home page and edit the family board. Restarting, cameras, VPN and settings need a password.
+- **It is a snapshot.** The original server has changed since: movable widgets, a safe mode without internet, a page for logs and faults, and VPN countries from several services at once aren't in the kit.
 - **What was tested:** see [docs/tested.md](docs/tested.md). Some parts could only be tested on the original server.
 
 ## In this folder

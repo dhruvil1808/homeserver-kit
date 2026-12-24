@@ -107,6 +107,13 @@ It should end with "Everything works". Restart once while you are at home, wait 
 
 Optional, so nobody at the keyboard can change how the computer starts: `sudo install -m 755 files/usr/local/sbin/lock-startup-menu /usr/local/sbin/ && sudo lock-startup-menu`
 
+## Guests
+Everybody on your home Wi-Fi can open the home page, so give visitors a guest network. You make it in the app of your router or Wi-Fi units.
+
+**Units that run as access points** behind another router don't always keep guests apart. On TP-Link Deco the switch is "Allow Local Access" in the guest network's Advanced settings: leave it **off**. Some models don't have it.
+
+Then test it. On a phone on the guest Wi-Fi, with mobile data and Tailscale off, websites should open, and the addresses of the server, router and camera should not.
+
 ## Everyday use
 | To | Do |
 |---|---|

@@ -19,4 +19,6 @@ The kit was made from a home server in daily use, then installed from nothing on
 - Cable with Wi-Fi backup, and laptop features: lid, folding, turning, touch, brightness and sound
 - An ordinary Intel or AMD computer. The original server is one, but the kit's installer ran on ARM
 
+The original server has also restarted for real with its drive, swap and camera password locked by the security chip, and everything opened by itself.
+
 If you try one of these, a report of what happened helps others.

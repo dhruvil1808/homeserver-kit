@@ -11,7 +11,8 @@ hit "a hardware address" "$(g '\b[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}\b' 'aa:bb:cc
 hit "a Tailscale name" "$(g '[a-z0-9-]+\.ts\.net' 'example\.ts\.net')"
 hit "a home or Tailscale address" "$(g '\b(192\.168\.[0-9]+\.[0-9]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+)\b' '100\.64\.0\.0/10|192\.168\.0\.0/16|192\.168\.1\.(1|10|20)\b')"
 hit "a drive or partition name" "$(g 'naa\.[0-9a-f]{16}|UUID=[0-9a-f]{8}-')"
-f=~/.homeserver-kit-private; if [ -s "$f" ]; then while read -r w; do [ -z "$w" ] || hit "one of your private words" "$(grep -rnIiF --exclude-dir=.git -- "$w" . | cut -d: -f1,2)"; done < "$f"
-  [ -d .git ] && while read -r w; do [ -z "$w" ] || hit "a private word in the history" "$(git log --all --format='%h %an %ae %s' | grep -iF -- "$w"; git log --all --oneline -i -G"$(sed 's/[].[*^$\\/]/\\&/g' <<<"$w")" | head -3)"; done < "$f"
+own='github\.com/[^/ ]+/homeserver-kit'   # the project's public address, in docs/guide.md, holds a username
+f=~/.homeserver-kit-private; if [ -s "$f" ]; then while read -r w; do [ -z "$w" ] || hit "one of your private words" "$(grep -rnIiF --exclude-dir=.git -- "$w" . | grep -vE "$own" | cut -d: -f1,2)"; done < "$f"
+  [ -d .git ] && while read -r w; do [ -z "$w" ] || hit "a private word in the history" "$(git log --all --format='%h %an %ae %s' | grep -iF -- "$w"; git log --all --oneline -i -G"$(sed 's/[].[*^$\\/]/\\&/g' <<<"$w")" -- . ":!docs/guide.md" | head -3)"; done < "$f"
 else echo "Note: ~/.homeserver-kit-private is missing, so only general patterns were checked"; fi
 [ $bad = 0 ] && echo "Nothing personal found" || exit 1

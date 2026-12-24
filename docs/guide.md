@@ -26,7 +26,7 @@ On the server:
 
 ```
 sudo apt install -y git python3
-git clone THE_ADDRESS_OF_THIS_PROJECT homeserver-kit
+git clone https://github.com/dhruvil1808/homeserver-kit
 cd homeserver-kit
 ```
 

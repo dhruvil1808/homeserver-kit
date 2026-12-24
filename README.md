@@ -54,3 +54,6 @@ sudo ./install.sh check         # test the result
 
 ## Credits
 The font is Anek by Ek Type, under the SIL Open Font License ([licence](docs/font-license.txt)). AdGuard Home, Jellyfin, Uptime Kuma, Speedtest Tracker, go2rtc, gluetun, Caddy, Tailscale and Borg are separate projects with their own licences. The kit downloads them and is not connected to them.
+
+## Licence
+[MIT](LICENSE): use and change it freely, at your own risk. The font has its own licence, see Credits.

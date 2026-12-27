@@ -1,0 +1,31 @@
+[Unit]
+Description=Speed tests for the home dashboard: times, history and page
+After=home-system.service
+Before=docker.service
+[Service]
+ExecStart=/usr/local/sbin/home-speed
+RuntimeDirectory=home-speed home-speed-test
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=home-speed
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=3
+Nice=10
+MemoryMax=150M
+# no network and no rights beyond root's own files; the test runs in home-speed-test.service
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/apps/goto/site
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/etc/shadow -/etc/network -/run/camera-secrets
+[Install]
+WantedBy=multi-user.target

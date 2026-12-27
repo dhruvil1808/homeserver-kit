@@ -1,0 +1,20 @@
+[Unit]
+Description=Reminders and birthdays from the family board, sent to the phones
+After=home-extras.service network.target
+[Service]
+ExecStart=/usr/local/sbin/home-notify run
+StateDirectory=home-notify
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=30
+Nice=10
+MemoryMax=100M
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+[Install]
+WantedBy=multi-user.target

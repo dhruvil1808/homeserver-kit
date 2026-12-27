@@ -1,0 +1,88 @@
+#!/usr/bin/python3 -I
+"""History for the Monitors page (goto/uptime): was each service up, and how fast did it answer. Every minute (home-uptime.timer).
+Reads home-diag's log, keeps half hours for 400 days in /var/lib/home-uptime/history.db and writes site/uptime.json. Totals only, no visited sites."""
+import datetime as dt, glob, json, os, sqlite3, sys, time
+E = os.environ.get; DB = E("UPTIME_DB", "/var/lib/home-uptime/history.db"); DIAG = E("UPTIME_DIAG", "/var/log/home-diag"); OUT = E("UPTIME_OUT", "/opt/apps/goto/site/uptime.json"); BACKUP = E("UPTIME_BACKUP", "/opt/apps/goto/site/backup.json"); MAP = E("UPTIME_MAP", "/etc/home-map.json")
+HALF = 1800; KEEP = 400 * 86400
+APPS = {"hub": ("Hub pages", "goto"), "movies": ("Movies", "jellyfin")}
+#@if SPEED
+APPS["speed"] = ("Speed test", "home-speed.service")
+#@end
+#@if CAMERA
+APPS["cams"] = ("Camera player", "go2rtc")
+#@end
+def things():
+    c = json.load(open(MAP)); d = [(x["id"], x["name"]) for x in c["decos"] if not x.get("quiet")]
+    l = [("internet", "Internet"), ("router", "@@ROUTER_NAME@@")] + d + ([("camera", c["camera"]["name"])] if c.get("camera") else []) + [("ads", "Ad blocker")] + [(k, n) for k, (n, _) in APPS.items()]
+#@if DATA_DRIVE
+    l.append(("backup", "Backups"))
+#@end
+    return l
+def judge(r, mem):
+    """{thing: (minutes up, minutes down, ms or None)} for one record of home-diag, which is one minute"""
+    o = {}
+    for k, p in r.get("ping", {}).items():
+        if k == "internet" and r.get("safe"): continue   # safe mode cuts it on purpose
+        o[k] = (0, 1, None) if p is None or p[0] >= 50 else (1, 0, p[1])
+    if r.get("dns"):   # asked every 5 minutes while it works, every minute while it doesn't
+        ms = r["dns"].get("adguard"); gap = max(1, min(5, round((r["t"] - mem.get("dns", r["t"] - 300)) / 60))); mem["dns"] = r["t"]; o["ads"] = (0, 1, None) if ms is None else (gap, 0, ms)
+    bad = (r.get("apps_bad") or []) + (r.get("units_bad") or []); none = "docker not answering" in bad
+    for k, (_, box) in APPS.items(): down = none and not box.endswith(".service") or any(b == box or b.endswith("_" + box) for b in bad); o[k] = (0 if down else 1, 1 if down else 0, None)
+    return o
+def add(db, k, t, up, down, ms):
+    db.execute("insert into half values(?,?,?,?,?,?) on conflict(thing,h) do update set up=up+excluded.up,down=down+excluded.down,ms=ms+excluded.ms,n=n+excluded.n", (k, int(t // HALF), up, down, ms or 0, 0 if ms is None else 1))
+def connect():
+    os.makedirs(os.path.dirname(DB), exist_ok=True); db = sqlite3.connect(DB, timeout=20)
+    db.execute("create table if not exists half(thing text,h integer,up real,down real,ms real,n integer,primary key(thing,h)) without rowid"); db.execute("create table if not exists mem(k text primary key,v real)"); db.execute("create table if not exists now(v text)"); return db
+def collect(db, now):
+    mem = dict(db.execute("select k,v from mem")); last = mem.get("last", 0); latest = None
+    for p in sorted(glob.glob(DIAG + "/20*.jsonl")):
+        if os.path.getmtime(p) < last: continue
+        for l in open(p):
+            try: r = json.loads(l); t = r["t"]
+            except (ValueError, KeyError, TypeError): continue
+            if t <= last: continue
+            o = judge(r, mem); last = mem["last"] = t; latest = (t, {**(latest[1] if latest else {}), **o})
+            for k, (up, down, ms) in o.items(): add(db, k, t, up, down, ms)
+    if now - mem.get("backup", 0) >= 55:
+        try: b = json.load(open(BACKUP)); ok = bool(b.get("ok")) and now - b.get("time", 0) < 30 * 3600
+        except (OSError, ValueError): ok = False
+        add(db, "backup", now, int(ok), int(not ok), None); mem["backup"] = now
+    db.executemany("insert into mem values(?,?) on conflict(k) do update set v=excluded.v", mem.items()); db.execute("delete from half where h<?", ((now - KEEP) // HALF,))
+    return latest
+def cells(now):
+    """The four views: [(from, to)] in half hours, oldest first. Days and weeks are the home's own days"""
+    h = int(now // HALF); mid = lambda d: int(dt.datetime.combine(d, dt.time()).timestamp() // HALF); today = dt.date.fromtimestamp(now); D = dt.timedelta
+    b = h // 6 * 6
+    return {"d": [(x, x + 1) for x in range(h - 47, h + 1)], "w": [(x, x + 6) for x in range(b - 55 * 6, b + 1, 6)], "m": [(mid(today - D(n)), mid(today - D(n - 1))) for n in range(29, -1, -1)], "y": [(mid(today - D(7 * n + 6)), mid(today - D(7 * n - 1))) for n in range(51, -1, -1)]}
+def write(db, now, latest):
+    C = cells(now); first = min(c[0][0] for c in C.values()); rows = {}
+    for k, h, up, down, ms, n in db.execute("select thing,h,up,down,ms,n from half where h>=?", (first,)): rows.setdefault(k, {})[h] = (up, down, ms, n)
+    out = {"time": int(now), "views": {v: [[a * HALF, b * HALF] for a, b in c] for v, c in C.items()}, "things": []}
+    for k, name in things():
+        R = rows.get(k, {}); T = {"id": k, "name": name, "v": {}}
+        for v, c in C.items():
+            down, ms, U, W = [], [], 0, 0
+            for a, b in c:
+                l = [R[x] for x in range(a, b) if x in R] if b - a < 60 else [q for x, q in R.items() if a <= x < b]
+                u, w, s, n = (sum(q[i] for q in l) for i in range(4)); U += u; W += w; down.append(None if not l or u + w == 0 else round(w)); ms.append(round(s / n, 1) if n else None)
+            T["v"][v] = {"down": down, "pct": None if U + W == 0 else (100 * U / (U + W)), "min": round(W), **({"ms": ms} if any(x is not None for x in ms) else {})}
+            if T["v"][v]["pct"] is not None: p = T["v"][v]["pct"]; T["v"][v]["pct"] = 100 if p == 100 else min(99.99, round(p, 2))   # never rounded up to 100
+        out["things"].append(T)
+    # as it is now, from the newest records; the ad blocker isn't asked every minute
+    st = db.execute("select v from now").fetchone(); st = json.loads(st[0]) if st else {}
+    if latest: st.update({k: [bool(o[0]), o[2]] for k, o in latest[1].items()}); st["t"] = latest[0]
+    b = rows.get("backup", {}).get(int(now // HALF))
+    if b: st["backup"] = [b[1] == 0, None]
+    db.execute("delete from now"); db.execute("insert into now values(?)", (json.dumps(st),))
+    for T in out["things"]: T["up"], T["now"] = st.get(T["id"], [None, None])
+    out["seen"] = st.get("t", 0)
+    with open(OUT + ".new", "w") as f: json.dump(out, f, separators=(",", ":"))
+    os.chmod(OUT + ".new", 0o644); os.replace(OUT + ".new", OUT)
+def main():
+    if sys.argv[1:]: sys.exit(__doc__)
+    os.umask(0o077); now = float(E("UPTIME_AT", 0)) or time.time(); db = connect()
+    with db:
+        latest = collect(db, now)
+        write(db, now, latest)
+if __name__ == "__main__": main()

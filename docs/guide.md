@@ -36,6 +36,7 @@ Using an AI agent? Start it here and say: *"Read AGENTS.md and set up this serve
 `./setup.sh` asks about your home and suggests answers. Run it again whenever something changes, then run the steps it affects.
 
 - **Hardware addresses** of Wi-Fi units or the camera look like `aa:bb:cc:dd:ee:ff`. Your router's device list shows them.
+- **Speed test:** yes means you accept the terms of Ookla's program ([licence](https://www.speedtest.net/about/eula), [privacy](https://www.speedtest.net/about/privacy)). Each test uses the line at full speed for some seconds, about 0.8 GB at 300 Mbps, so 95 GB a month. If your internet has a limit, say no or test less often in the gear.
 - **Camera path:** the default suits Hikvision. For other makes, search for the model name and "RTSP URL". Give the camera a separate user for the server that may only watch, with its own password.
 
 ## 4. Install
@@ -52,6 +53,7 @@ Repeat `next` until it says everything is done. It stops when it needs you. What
 | `tailscale` | Open the link and sign in. Then follow [tailscale.md](tailscale.md) |
 | `passwords` | Choose the passwords. Use a different one for each |
 | `vpn` | Download a WireGuard file from your VPN service and save it as `/opt/apps/proton/countries/SERVICE--COUNTRY.conf`, such as `mullvad--japan.conf`. You can add more countries later on the VPN page |
+| `telegram` | Make a bot first, see part 5 |
 | `firewall` | Within 3 minutes, open a **new** connection and run `sudo ./install.sh keep-firewall`. Otherwise it turns itself off, so you can't lock yourself out |
 | `failover` | Be at the computer, because the connection drops for a moment |
 
@@ -80,17 +82,13 @@ Open `https://` followed by the server's Tailscale name. `sudo tailscale status`
 
 Leave "Allow remote connections" **off**. Tailscale still works, because it counts as home.
 
-**Uptime Kuma** (`/kuma/`): create the account, then add these monitors:
+**Telegram**, if you said yes to it. Messages go to one group, such as your family's:
 
-| Name | Type | Address |
-|---|---|---|
-| Internet | Ping | `1.1.1.1` |
-| Router | Ping | your router's address |
-| Ad blocker | HTTP | `http://SERVER_ADDRESS:3000` |
-| Speedtest | HTTP | `http://SERVER_ADDRESS:8765` |
-| Backups | Push, every 93600 seconds | copy its Push URL for the last step |
+1. In Telegram, open **@BotFather**, send `/newbot` and choose a name. It answers with a key. Treat it like a password.
+2. Make a group, or choose one you have.
+3. On the server, in a terminal: `sudo ./install.sh run telegram`. Paste the key, then follow the text on the screen.
 
-For alerts on your phone, install the **ntfy** app and add an ntfy notification with a long, random topic name.
+Everybody in that group can see the messages, tick off reminders, and postpone or cancel a restart. The words of reminders pass through Telegram's servers; details and gift ideas stay on the board. Type `/help` in the group to see what the bot can do.
 
 **Your router:** set the DNS server for your home (in the DHCP or LAN settings) to the server's address. Remove other DNS servers, or devices will sometimes skip the ad blocker. Reconnect your devices.
 
@@ -116,8 +114,9 @@ Then test it. On a phone on the guest Wi-Fi, with mobile data and Tailscale off,
 
 ## The home page
 - **Edit** (or press and hold): move, resize, add and remove widgets. Clocks and weather have their own settings on the back: click them while editing. Each device keeps its own layout; Share and Use in the gear copy it to another one.
-- **The gear:** look and background, refresh times, firewall, safe mode, restart, passwords, and the server's screen if it has one. Changes to the server ask for the System password. Moving widgets, brightness and volume don't.
-- **Logs** (System page, or `http://goto/logs`): **Faults** lists what went wrong, in plain words. **Log** shows the messages behind it, after the System password. Both go back 7 days. Passwords, keys and names of websites are taken out where the page recognises them.
+- **Board:** notes, to-do lists, reminders that can repeat, and birthdays.
+- **The gear:** look and background, refresh times, firewall, safe mode, restart, passwords, and the server's screen if it has one, which is dimmed to 20% from 23:00 to 06:00 until you change that. Changes to the server ask for the System password. Moving widgets, brightness and volume don't.
+- **Monitors** (System page, or `http://goto/uptime`): **Monitors** shows how much of the time each part worked, up to a year back, and what went wrong in plain words. **Log** shows the messages behind it, after the System password. Faults and the log go back 7 days. Passwords, keys and names of websites are taken out where the page recognises them.
 
 **Safe mode** cuts the server and its apps off from the internet, for example if you suspect a break-in. The home page, films and cameras keep working at home. Know this before you use it:
 - Ad blocking, the VPN, weather, updates and access from outside stop.
@@ -133,7 +132,13 @@ Then test it. On a phone on the guest Wi-Fi, with mobile data and Tailscale off,
 | Change the System password | The gear, System. It asks for the server's login password |
 | Set a forgotten PIN again | `sudo home-password pin` |
 | Change the camera's password | On the camera first, then `sudo camera-secrets set` |
-| See what went wrong | `http://goto/logs`, or `sudo home-diag report 24` |
+| See what went wrong | `http://goto/uptime`, or `sudo home-diag report 24` |
 | Add or remove a VPN country | VPN page, Edit |
-| Update the kit | `git pull`, then `sudo ./install.sh run` for `apps`, `hub`, `camera`, `vpn`, `upkeep`, `firewall` and `display`, if you use them. After `vpn`, the exit node in Tailscale is called `vpn` |
+| Update the kit | `git pull`, `./setup.sh` for new questions, then `sudo ./install.sh run` for `apps`, `hub`, `speed`, `camera`, `vpn`, `upkeep`, `telegram`, `firewall`, `display` and `failover`, if you use them. After `vpn`, the exit node in Tailscale is called `vpn` |
+| Stop the Telegram messages | `sudo home-notify telegram off` |
 | Restore a backup | Read `/srv/data/.system-backup/HOW-TO-RESTORE.txt` |
+
+## Coming from an earlier version
+Uptime Kuma and Speedtest Tracker are no longer part of the kit. `apps` stops them and keeps their folders, `/opt/apps/uptime-kuma` and `/opt/apps/speedtest`. Your old monitors and alerts are not carried over.
+
+To take over your old speed results, after `speed`: `sudo home-speed import /opt/apps/speedtest/config/database.sqlite`. When you no longer need the folders, delete them yourself.

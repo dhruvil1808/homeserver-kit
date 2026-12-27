@@ -1,0 +1,434 @@
+#!/usr/bin/python3 -I
+"""Messages on the family's phones, through a Telegram bot.
+  home-notify telegram         sets up the bot: asks for its key, then finds the family group
+  home-notify telegram off     forgets the bot; no more messages
+  home-notify run              the service: reminders and birthdays from the family board
+  home-notify health           the weekly health message, printed only
+  home-notify health send      the same, sent to the phone (home-health.timer, Sunday 09:00)
+  home-notify morning         today's 08:00 summary, printed only; "morning send" sends it now, without sound
+  home-notify send TITLE       sends one message to the family group; the text comes from standard input
+  home-notify restart PLAN     tells the group about a coming restart, with buttons (used by restart-if-needed)
+  home-notify test             a test message
+Settings: /var/lib/home-notify/telegram.json (the bot's key and the group). Administrator only.
+The words of a reminder pass through Telegram. Its details and gift ideas stay on the board.
+The bot only calls out; nothing is opened to the internet. In the family group it obeys the buttons, answers /help and the commands in WORDS and welcomes new
+members. People in that group can also ask for help in a chat of their own with the bot. Everything else, and everyone else, is ignored."""
+import datetime as dt, getpass, glob, html, http.client, json, os, re, shutil, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
+E = os.environ.get; STATE = E("NOTIFY_STATE", "/var/lib/home-notify/sent.json"); BOARD = E("NOTIFY_BOARD", "/run/home-extras/api.sock")
+DIAG = E("NOTIFY_DIAG", "/var/log/home-diag"); SITE = E("NOTIFY_SITE", "/opt/apps/goto/site"); RESTART = E("NOTIFY_RESTART", "/var/lib/home-restart/last.json"); SAFE = "/run/homesafe"
+TG = E("NOTIFY_TG", "/var/lib/home-notify/telegram.json"); API = E("NOTIFY_API", "https://api.telegram.org")
+MORNING, EVENING = "08:00", "18:00"   # things without a time; birthdays of the next day
+def load(p, other=None):
+    try: return json.load(open(p))
+    except (OSError, ValueError): return other
+def run(*a, t=20):
+    try: return subprocess.run(a, capture_output=True, text=True, timeout=t).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired): return ""
+
+# ---- Telegram ----
+class Refused(OSError): pass
+def write(p, d):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with os.fdopen(os.open(p + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(d, f); f.flush(); os.fsync(f.fileno())
+    os.replace(p + ".new", p)
+def tg(method, token=None, wait=20, **k):
+    """One call to Telegram. Errors never contain the key."""
+    token = token or (load(TG) or {}).get("token", "")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"{API}/bot{token}/{method}", json.dumps(k).encode(), {"Content-Type": "application/json"}), timeout=wait) as r: return json.loads(r.read())["result"]
+    except urllib.error.HTTPError as e:
+        try: a = json.loads(e.read())
+        except ValueError: a = {}
+        new = (a.get("parameters") or {}).get("migrate_to_chat_id"); c = load(TG)
+        if new and c and k.get("chat_id") == c.get("family"):   # Telegram gave the group a new number
+            write(TG, {**c, "family": new}); return tg(method, token, wait, **{**k, "chat_id": new})
+        raise Refused(f"Telegram: {e.code} {a.get('description', '')}") from None
+    except OSError as e: raise OSError(f"Telegram can't be reached ({type(e).__name__})") from None
+def keys(items, undo=False):
+    """A button for each (id, name)"""
+    return {"inline_keyboard": [[{"text": ("Undo" if undo else "\u2713 Done") + (": " + t[:30] if len(items) > 1 else ""), "callback_data": ("u|" if undo else "d|") + i}] for i, t in items]}
+esc = lambda t: html.escape(str(t), quote=False)
+def card(icon, title, lines=(), below=(), fold=False):
+    """One look for every message: a bold title, details in a quote box, plain lines under it. Lines are HTML already"""
+    q = "\n".join(lines); b = "\n".join(below)
+    return f"{icon} <b>{esc(title)}</b>" + (f"\n<blockquote{' expandable' if fold else ''}>{q}</blockquote>" if q else "") + ("\n" + b if b else "")
+def night(): return not "07:00" <= time.strftime("%H:%M") < "22:00"
+def send(text, quiet=False, buttons=()):
+    """To the family group, the only place messages go"""
+    chat = (load(TG) or {}).get("family")
+    if not chat: raise OSError("no Telegram bot is set up")
+    k = {"reply_markup": keys(buttons)} if buttons else {}
+    tg("sendMessage", chat_id=chat, text=text, parse_mode="HTML", link_preview_options={"is_disabled": True}, disable_notification=quiet, **k)
+# A coming restart. restart-if-needed writes the plan and waits; a pressed button is left for it in CHOICE.
+PLAN = E("NOTIFY_PLAN", "/var/lib/home-restart/plan.json"); CHOICE = E("NOTIFY_CHOICE", "/var/lib/home-notify/restart.json"); LATER = {"h": ("1 hour", 3600), "t": ("1 day", 86400)}
+def moment(t): return time.strftime("%H:%M" if time.strftime("%F", time.localtime(t)) == time.strftime("%F") else "%A %H:%M", time.localtime(t))
+def restart_keys(i): return {"inline_keyboard": [[{"text": "Postpone " + n, "callback_data": f"r{k}|{i}"} for k, (n, _) in LATER.items()], [{"text": "Cancel the restart", "callback_data": "rc|" + i}]]}
+def restart_ask(i):
+    p = load(PLAN) or {}
+    if p.get("id") != i: raise OSError("no such plan")
+    text = card("\U0001F504", f"Restart at {moment(p['at'])}", [f"The server needs {esc(p['why'])}.", "The hub, movies, camera page and ad blocker are away for a few minutes."], ["<i>If nobody presses a button, it goes ahead.</i>"])
+    tg("sendMessage", chat_id=(load(TG) or {}).get("family"), text=text, parse_mode="HTML", reply_markup=restart_keys(i), disable_notification=night())
+def restart_pressed(q, c, what, i, say):
+    p = load(PLAN) or {}; m = q["message"]; who = str((q.get("from") or {}).get("first_name", "someone"))[:30]
+    if p.get("id") != i or time.time() >= p["at"]:
+        say("Too late, or already answered")
+        try: tg("editMessageReplyMarkup", chat_id=c["family"], message_id=m["message_id"], reply_markup={"inline_keyboard": []})
+        except Refused: pass
+        return
+    if load(CHOICE, {}).get("plan") == i: return say("One moment, still working on the last one")
+    if what == "rc": write(CHOICE, {"plan": i, "do": "cancel", "by": who}); text = card("\u274C", "Restart cancelled", [f"By {esc(who)}. It is offered again next Sunday."]); k = {"inline_keyboard": []}
+    else:
+        at = p["at"] + LATER[what[1]][1]; write(CHOICE, {"plan": i, "do": "later", "at": at, "by": who}); text = card("\u23F3", f"Restart postponed to {moment(at)}", [f"By {esc(who)}. You are told again 30 minutes before."]); k = {"inline_keyboard": [restart_keys(i)["inline_keyboard"][1]]}
+    say("Cancelled" if what == "rc" else "Postponed"); tg("editMessageText", chat_id=c["family"], message_id=m["message_id"], text=text, parse_mode="HTML", reply_markup=k)
+UNDO = int(E("NOTIFY_UNDO", "60")); shown = {}; hold = threading.RLock()   # seconds the Undo button stays; the buttons now under each message
+def undo_over(chat, mid, i):
+    """Takes the Undo button away again"""
+    with hold:
+        rows = shown.get(mid, []); left = [x for x in rows if x[0].get("callback_data") != "u|" + i]
+        if left == rows: return
+        shown[mid] = left
+        try: tg("editMessageReplyMarkup", chat_id=chat, message_id=mid, reply_markup={"inline_keyboard": left})
+        except OSError as e: print("Undo button stays:", e, flush=True)   # it no longer works anyway
+def pressed(q):
+    """Someone pressed a button: Done or Undo under a reminder, or one about a restart"""
+    c = load(TG) or {}; m = q.get("message") or {}; what, _, i = str(q.get("data", "")).partition("|"); say = lambda t: tg("answerCallbackQuery", callback_query_id=q["id"], text=t)
+    if (m.get("chat") or {}).get("type") == "private" and what in ("h", "hh", "hb", "hs"):
+        if not member((q.get("from") or {}).get("id")): return say("Not allowed")
+    elif (m.get("chat") or {}).get("id") != c.get("family") or what not in ("d", "u", "rh", "rt", "rc", "hh", "hb", "hs", "h"): return say("Not allowed")
+    if what[0] == "r": return restart_pressed(q, c, what, i, say)
+    if what[0] == "h":
+        p = i if what == "h" else what[1]; return turn(q, p, say) if p in GUIDE or p in FIX or p in ("fix", "limits") else say("That page is gone")
+    b = next((b for b in board(True) if b["id"] == i), None)
+    if not b: return say("It isn\u2019t on the board any more")
+    chat, mid = c["family"], m["message_id"]
+    with hold:
+        rows = shown.setdefault(mid, (m.get("reply_markup") or {}).get("inline_keyboard", []))
+        while len(shown) > 200: del shown[next(iter(shown))]
+        if what == "u" and "done" in b and time.time() - b["done"] > UNDO + 5: undo_over(chat, mid, i); return say("Too late to undo here. You can still do it on the board.")
+        if ("done" in b) != (what == "d"):
+            code, a = board_post("done", {"id": i, "rev": b.get("rev", 0), "on": what == "d"})
+            if code != 200: return say(a.get("error", "That didn\u2019t work")[:180])
+        elif what == "d" and not any(x[0].get("callback_data") == "d|" + i for x in rows): return say("Already done")
+        say("Done" if what == "d" else "Back on the board"); who = str((q.get("from") or {}).get("first_name", "someone"))[:30]
+        # the buttons are rebuilt from the ones there, so other reminders in the same message keep theirs
+        many = any(": " in x[0]["text"] for x in rows); new = {"text": ("Undo" if what == "d" else "\u2713 Done") + (": " + b["text"][:30] if many else ""), "callback_data": ("u|" if what == "d" else "d|") + i}
+        rows = shown[mid] = [[new] if x[0].get("callback_data", "")[2:] == i else x for x in rows]
+        mark = f"\u2705 {b['text']}: done by "; lines = [l for l in m.get("text", "").split("\n") if not l.startswith(mark)]
+        if what == "d": lines.append(mark + who)
+        try: tg("editMessageText", chat_id=chat, message_id=mid, text="\n".join(lines), entities=m.get("entities", []), reply_markup={"inline_keyboard": rows})   # what is added is at the end, so the bold parts stay where they are
+        except Refused: pass   # pressed twice: nothing to change
+    if what == "d": t = threading.Timer(UNDO, undo_over, (chat, mid, i)); t.daemon = True; t.start()
+# ---- a welcome for new members, and the help pages ----
+GUIDE = {
+ "h": ("\U0001F44B", "What do you want to know?", ["\U0001F916 <b>The bot</b>: the messages in this group and their buttons", "\U0001F3E0 <b>The server</b>: movies, photos, the family board and more, with links", "\U0001F527 <b>Fix a problem</b>: answers for common problems", "\u2139\ufe0f <b>Shortcomings</b>: what the server can\u2019t do"], []),
+ "b": ("\U0001F916", "What the bot does", ["\u23F0 <b>Reminders</b> from the family board, at their time. Press Done to tick one off; Undo works for a minute.", "\U0001F382 <b>Birthdays</b>, the evening before.", "\u2600\ufe0f <b>A summary at 08:00</b>: weather, air quality and today\u2019s plans.", "\U0001F6A8 <b>Alerts</b>: power cut, internet, camera, drives, backups, new sign-ins, rain on the way.", "\U0001F37F <b>New movies and shows</b>, when they are added.", "\U0001F504 <b>Server restarts</b>, 30 minutes before. Anyone here can postpone or cancel with the buttons.", "\U0001F49A <b>A health message</b> every Sunday at 09:00."], ["It doesn\u2019t answer chat messages, only commands: type / to see them.", "<i>Messages can come late or not at all. Don\u2019t rely on them for medicine, safety or emergencies.</i>"]),
+ "s": ("\U0001F3E0", "What the server does", ["\U0001F4CB <b>goto/board</b>: the family board. Add reminders and birthdays here.", "\U0001F3AC <b>goto/movies</b>: movies and shows", "\U0001F5BC <b>goto/photos</b>: the family\u2019s photos", "\U0001F4F7 <b>goto/cameras</b>: the camera, with a password", "\U0001F4F6 <b>goto/network</b>: is everything at home connected?", "\U0001F4C8 <b>goto/uptime</b>: what works, and what went wrong", "\u26A1 <b>goto/speedtest</b>: the internet\u2019s speed", "\U0001F6E1 It also blocks ads for the whole home and makes a backup of itself every night."], ["Press a button to open a page. It works on the home Wi-Fi; away from home it needs Tailscale, so ask the family."])}
+ASK = "<i>General advice. If it doesn\u2019t help or you aren\u2019t sure, ask the person who looks after the server before you unplug or reset anything.</i>"
+FIX = {   # button, title, steps, a warning of its own
+ "page": ("\U0001F4C4 Page won\u2019t open", "A page of the server won\u2019t open", ["Use the home Wi-Fi, not the guest Wi-Fi or mobile data.", "Away from home: open the Tailscale app and turn it on.", "Wait 5 minutes and try again. The server may be restarting."], ""),
+ "net": ("\U0001F310 No internet", "There is no internet", ["Is Tailscale on? Turn it off and try again. If you need it, set its exit node to None.", "Try another device. If only yours has the problem, turn its Wi-Fi off and on.", "Nothing works on any device: turn the router off for 30 seconds, then on, and wait 5 minutes."], "Turning the router off cuts the internet for everyone at home. Tell them first."),
+ "slow": ("\U0001F422 Slow Wi-Fi", "The Wi-Fi is slow", ["Go closer to a Wi-Fi unit and try again.", "Look at <b>goto/network</b>: is something shown in red?", "Look at <b>goto/speedtest</b>: if the speed there is normal, the problem is the Wi-Fi or your device.", "A big download on another device can slow down everyone."], ""),
+ "site": ("\U0001F6AB Website blocked", "A website or link won\u2019t open", ["Links marked as ads in search results are blocked on purpose. Use the normal result below them.", "Turn Wi-Fi and Tailscale off and try with mobile data. If it opens there, the ad blocker is probably the reason.", "Then send the website\u2019s name to the person who looks after the server, who can allow it."], "Some websites are blocked because they are dangerous. Don\u2019t get around it unless you know the website."),
+ "movie": ("\U0001F3AC Movie won\u2019t play", "A movie or show won\u2019t play", ["Close the page and open it again.", "Choose a lower quality in the player\u2019s settings.", "Try another title. If that one plays, the first file is the problem.", "Just added? Give it some time to appear."], ""),
+ "cam": ("\U0001F4F7 No camera picture", "The camera shows no picture", ["Reload the page.", "Look at <b>goto/network</b>: is the camera shown in red? Then check its power and cable.", "After plugging it in, wait 2 minutes."], "The camera page isn\u2019t an alarm. Nobody is told what it sees."),
+ "pass": ("\U0001F511 Password problem", "A password isn\u2019t accepted", ["After 5 wrong tries the server waits 15 minutes. Wait, then try once, slowly.", "Check capital letters and the keyboard\u2019s language.", "Forgotten? The person who looks after the server can set a new one."], "Never write a password in this group."),
+ "rem": ("\u23F0 No reminder came", "A reminder didn\u2019t come", ["Is this group muted on your phone?", "Look at <b>goto/board</b>: is it there, with the right day and time, and not ticked off?", "Without a time it is part of the 08:00 summary.", "If the internet was away, it comes later."], "For medicine and anything urgent, also set an alarm on your phone."),
+ "power": ("\U0001F50C Power cut", "There is a power cut", ["The server runs on its own battery until that is empty.", "Internet and Wi-Fi stop, unless the router and Wi-Fi units have their own backup power.", "When the power is back, give everything 5 to 10 minutes.", "If the pages still don\u2019t open, check that the server is on."], ""),
+ "dead": ("\U0001F198 Nothing works", "The server doesn\u2019t react at all", ["Is the server on, and its power cable plugged in?", "Wait 5 minutes. It may be restarting.", "No websites on your phone either? Turn Tailscale off.", "Last resort: hold its power button for 10 seconds, wait, and press it once to start."], "Holding the power button can damage files that are being saved. Ask first, and never pull out the server\u2019s drives or cables while it is on.")}
+LIMITS = ["\U0001F4F4 <b>Server off or frozen:</b> no message can tell you.", "\U0001F310 <b>No internet:</b> alerts and reminders come late.", "\u23F1 <b>Short breaks:</b> sometimes early on Sunday, for updates.", "\U0001F4BB <b>It is one computer:</b> if it breaks, the pages, movies and ad blocker are away until it is repaired.", "\U0001F4BE <b>Backup:</b> covers the server\u2019s apps and settings, not movies, photos or music. Keep another copy of photos that matter.", "\U0001F6E1 <b>Ad blocker:</b> can\u2019t stop every ad, such as those in YouTube, and sometimes blocks a link you want.", "\U0001F4F7 <b>Camera:</b> live picture only. The server doesn\u2019t record it and isn\u2019t an alarm.", "\U0001F327 <b>Weather and rain:</b> a forecast, so it can be wrong.", "\U0001F697 <b>Away from home:</b> only with Tailscale. If the server is off, turn Tailscale off or websites may not open.", "\U0001F4C8 <b>Monitors:</b> details of faults are kept for 7 days.", "\U0001F465 <b>This group:</b> anyone in it can postpone or cancel a restart."]
+# parts that are not installed are left out of the help
+def without(word, fix=None):
+    global LIMITS, OPEN
+    for k, (i, t, l, b) in list(GUIDE.items()): GUIDE[k] = (i, t, [x for x in l if word not in x], b)
+    LIMITS = [x for x in LIMITS if word not in x]; FIX.pop(fix, None)
+def alone():
+    """A button that opens the bot's own chat, where nobody else reads along"""
+    b = (load(TG) or {}).get("bot"); return [[{"text": "\U0001F4AC Ask privately", "url": f"https://t.me/{b}?start=help"}]] if b else []
+family = {}   # person: (is in the family group, until when that is taken as true)
+def member(who):
+    t = time.monotonic()
+    if who not in family or family[who][1] < t:
+        try: a = tg("getChatMember", chat_id=(load(TG) or {}).get("family"), user_id=who); ok = a.get("status") in ("creator", "administrator", "member") or a.get("status") == "restricted" and a.get("is_member") is True
+        except Refused as e:
+            ok = False
+            if not re.search("not found|PARTICIPANT_ID_INVALID", str(e)): print("Can't check who is in the group:", e, flush=True)
+        if len(family) > 500: family.clear()
+        family[who] = (ok, t + (600 if ok else 60))
+    return family[who][0]
+def right_now():
+    """What the server sees at this moment, from the Monitors page's file"""
+    u = load(SITE + "/uptime.json") or {}; w = [esc(x.get("name")) for x in u.get("things", []) if x.get("up") is False]
+    if time.time() - u.get("seen", 0) > 600: return "\u2754 The server can\u2019t tell right now what works."
+    return "\U0001F534 Not working right now: <b>" + ", ".join(w) + "</b>" if w else "\U0001F7E2 The server sees no problem right now."
+OPEN = (("\U0001F3E0 Home", "home"), ("\U0001F4CB Family board", "board"), ("\U0001F3AC Movies", "movies"), ("\U0001F5BC Photos", "photos"), ("\U0001F4F7 Cameras", "cameras"), ("\U0001F4F6 Network", "network"), ("\U0001F4C8 Monitors", "uptime"))
+#@if !DATA_DRIVE
+without("<b>Backup:</b>"); LIMITS.append("\U0001F4BE <b>Backup:</b> there is none. Keep another copy of everything that matters."); GUIDE["s"][2][-1] = "\U0001F6E1 It also blocks ads for the whole home."
+#@end
+#@if !CAMERA
+without("goto/cameras"); without("<b>Camera:</b>", "cam"); OPEN = tuple(x for x in OPEN if x[1] != "cameras")
+#@end
+#@if !SPEED
+without("goto/speedtest"); FIX["slow"][2][:] = [x for x in FIX["slow"][2] if "goto/speedtest" not in x]
+#@end
+def address():
+    """The hub's full address, from its own settings: Telegram's buttons don't take a short name such as goto"""
+    try: m = re.search(r"^(https://[\w.-]+\.ts\.net) \{", open(E("NOTIFY_CADDY", "/opt/apps/goto/Caddyfile")).read(), re.M)
+    except OSError: m = None
+    return m and m[1]
+MORE = [[{"text": "\U0001F916 The bot", "callback_data": "hb"}, {"text": "\U0001F3E0 The server", "callback_data": "hs"}], [{"text": "\U0001F527 Fix a problem", "callback_data": "h|fix"}, {"text": "\u2139\ufe0f Shortcomings", "callback_data": "h|limits"}]]; BACK = [{"text": "\u2039 Back", "callback_data": "hh"}]
+def guide(page, private=False):
+    """(text, buttons) of a page: h the choices, b the bot, s the server with links that open in the browser, fix and its problems, limits"""
+    pairs = lambda l: [l[i:i + 2] for i in range(0, len(l), 2)]
+    if page == "h": return card(*GUIDE["h"]), {"inline_keyboard": MORE + ([] if private else alone())}
+    if page == "fix": return card("\U0001F527", "What is the problem?", [right_now()], ["Press the one that fits."]), {"inline_keyboard": pairs([{"text": v[0], "callback_data": "h|" + k} for k, v in FIX.items()]) + [BACK]}
+    if page in FIX:
+        name, title, steps, warn = FIX[page]
+        return card(name.split(" ")[0], title, [f"{i}. {t}" for i, t in enumerate(steps, 1)], (["\u26a0\ufe0f <b>" + warn + "</b>"] if warn else []) + [ASK]), {"inline_keyboard": [[{"text": "\u2039 Other problems", "callback_data": "h|fix"}]]}
+    if page == "limits": return card("\u2139\ufe0f", "Known shortcomings", LIMITS, ["<i>This is a home project, not a professional service. Don\u2019t rely on it for safety, medicine or emergencies.</i>"]), {"inline_keyboard": [BACK]}
+    u = page == "s" and address(); return card(*GUIDE[page]), {"inline_keyboard": pairs([{"text": t, "url": f"{u}/{p}"} for t, p in OPEN] if u else []) + [BACK]}
+def post(text, k, chat=None): tg("sendMessage", chat_id=chat or (load(TG) or {}).get("family"), text=text, parse_mode="HTML", reply_markup=k, link_preview_options={"is_disabled": True}, disable_notification=True)
+helped = {}; WORDS = {"help": "h", "start": "h", "bot": "b", "bot_help": "b", "server": "s", "server_help": "s", "troubleshoot": "fix", "fix": "fix", "problem": "fix", "shortcomings": "limits", "limits": "limits"}
+def heard(m):
+    """A message in the group. Only the commands and new members matter; nothing is kept"""
+    c = load(TG) or {}
+    chat = m.get("chat") or {}; who = (m.get("from") or {}).get("id"); private = chat.get("type") == "private" and chat.get("id") == who
+    if not c.get("family") or not (private or chat.get("id") == c["family"]) or time.time() - m.get("date", 0) > 6 * 3600: return
+    new = [esc(str(x.get("first_name", ""))[:30]) for x in m.get("new_chat_members", []) if not x.get("is_bot")]
+    if new and not private:
+        return post(card("\U0001F44B", "Welcome, " + html.unescape(", ".join(new[:5])) + "!", ["This is the family\u2019s group with our home server.", "It sends reminders, birthdays, a morning summary, and alerts when something at home needs a look."], ["Press a button to see more, or type /help at any time."]), {"inline_keyboard": MORE + alone()})
+    t = str(m.get("text", "")).strip().lower().replace("-", "_"); t = "/help" if private and t == "/start help" else t
+    q = re.fullmatch(r"/([a-z_]+)(?:@" + re.escape(c.get("bot", "").lower()) + r")?", t); page = q and WORDS.get(q[1])
+    if not page or time.monotonic() - helped.get(chat["id"], -99) < 2 or private and not member(who): return
+    if len(helped) > 500: helped.clear()
+    if private and chat["id"] not in helped: menu(who)
+    helped[chat["id"]] = time.monotonic(); post(*guide(page, private), chat["id"])
+def turn(q, page, say):
+    chat = q["message"]["chat"]; text, k = guide(page, chat.get("type") == "private"); note = ""
+    try: tg("editMessageText", chat_id=chat["id"], message_id=q["message"]["message_id"], text=text, parse_mode="HTML", reply_markup=k, link_preview_options={"is_disabled": True})
+    except Refused as e: note = "Too many at once for Telegram. Try again in half a minute." if " 429 " in str(e) else ""   # otherwise this page is already open
+    say(note)
+def menu(chat=None):
+    """The list Telegram shows after typing /, in the group or in one person's own chat"""
+    c = load(TG) or {}; tg("setMyCommands", commands=[{"command": k, "description": t} for k, t in (("help", "All the help in one place"), ("bot_help", "What the bot does"), ("server_help", "What the server does, with links to its pages"), ("troubleshoot", "Answers for common problems"), ("shortcomings", "What the server can\u2019t do"))], scope={"type": "chat", "chat_id": chat or c.get("family")})
+def listen():
+    """Waits for button presses, /help and new members. Telegram holds each request open until there is one."""
+    at = 0; bad = 0; listed = False
+    while True:
+        if os.path.exists(SAFE) or not (load(TG) or {}).get("family"): time.sleep(20); continue
+        try:
+            if not listed:
+                try: menu()
+                except Refused as e: print("The list of commands wasn't set:", e, flush=True)
+                listed = True
+            for u in tg("getUpdates", wait=65, timeout=50, offset=at, allowed_updates=["callback_query", "message"]):
+                at = u["update_id"] + 1
+                try:
+                    if "callback_query" in u: pressed(u["callback_query"])
+                    elif "message" in u: heard(u["message"])
+                except Exception as e: print("Button:", type(e).__name__, e, flush=True)
+            bad = 0
+        except Exception as e:
+            bad += 1
+            if bad in (3, 60): print("Can't hear the buttons, still trying:", type(e).__name__, e, flush=True)
+            time.sleep(min(300, 10 * bad))
+def setup():
+    old = load(TG); subprocess.run(["systemctl", "stop", "home-notify"])   # only one may listen at a time
+    try:
+        print("The key is what @BotFather gave you. It doesn't show while you paste it."); token = getpass.getpass("Bot key: ").strip()
+        if not re.fullmatch(r"\d{5,15}:[\w-]{30,60}", token, re.A): sys.exit("That isn't a bot key. It looks like 123456789:ABC... Nothing was changed.")
+        try: me = tg("getMe", token)
+        except OSError as e: sys.exit(f"{e}. Nothing was changed.")
+        name = me["username"]; found = {}; at = 0; end = time.time() + 900
+        print(f"\nFound the bot @{name}. Now in Telegram, add @{name} to the family group and send this in the group:\n  /start@{name}\nWaiting (15 minutes at most)...", flush=True)
+        while not found:
+            if time.time() > end: sys.exit("Nothing came. Nothing was changed; run it again when ready.")
+            for u in tg("getUpdates", token, wait=40, timeout=25, offset=at, allowed_updates=["message", "my_chat_member"]):
+                at = u["update_id"] + 1; m = u.get("message") or u.get("my_chat_member") or {}; c = m.get("chat") or {}; f = m.get("from") or {}
+                group = c.get("type") in ("group", "supergroup")
+                if (m.get("new_chat_member") or {}).get("status") in ("left", "kicked"): continue
+                if not group or found: continue
+                if input(f"\nIs this the family group: {c.get('title')} (added or started by {f.get('first_name', '')})? [y/n] ").strip().lower().startswith("y"): found["family"] = c["id"]
+        tg("getUpdates", token, offset=at, timeout=0); write(TG, {"token": token, "bot": name, **found})
+        try:
+            send(card("\U0001F3E0", "Home server connected", ["Reminders, the morning summary and alerts arrive here."]))
+        except OSError as e:
+            write(TG, old) if old else os.unlink(TG); sys.exit(f"{e}. Put back as it was.")
+        print("\nReady. The group got a message.")
+    finally: subprocess.run(["systemctl", "start", "home-notify"])
+
+# ---- family board ----
+class Unix(http.client.HTTPConnection):
+    def connect(self): self.sock = socket.socket(socket.AF_UNIX); self.sock.settimeout(15); self.sock.connect(BOARD)
+def board_ask(method, path, d=None):
+    c = Unix("goto")
+    try:
+        c.request(method, path, d and json.dumps(d), {"X-Home": "1", "Content-Type": "application/json"}); r = c.getresponse(); return r.status, json.loads(r.read() or b"{}")
+    finally: c.close()
+def board_post(what, d): return board_ask("POST", "/board/" + what, d)
+def board(done=False):
+    code, a = board_ask("GET", "/board")
+    if code != 200: raise OSError(f"board answered {code}")
+    return a["items"] + (a["done"] if done else [])
+PLACE = E("NOTIFY_PLACE", "/var/lib/home-extras/weather.json"); METEO = E("NOTIFY_METEO", "https://api.open-meteo.com"); AIR = E("NOTIFY_AIR", "https://air-quality-api.open-meteo.com"); had = [0, None]
+SKY = [((0,), "\u2600\ufe0f", "Clear"), ((1, 2), "\U0001F324", "Partly cloudy"), ((3,), "\u2601\ufe0f", "Cloudy"), ((45, 48), "\U0001F32B", "Fog"), (range(51, 68), "\U0001F327", "Rain"), (range(71, 78), "\U0001F328", "Snow"), (range(80, 83), "\U0001F326", "Showers"), ((85, 86), "\U0001F328", "Snow"), (range(95, 100), "\u26C8", "Thunderstorm")]
+AIRS = [(50, "good"), (100, "fair"), (150, "bad for sensitive people"), (200, "unhealthy"), (300, "very unhealthy"), (9999, "hazardous")]
+def weather():
+    """Weather for the hub's own city (Open-Meteo, as on the home page), kept for 25 minutes. None when it can't be read"""
+    if had[1] and time.monotonic() - had[0] < 1500: return had[1]
+    p = (load(PLACE) or {}).get("place")
+    if not p: return None
+    at = {"latitude": p["lat"], "longitude": p["lon"], "timezone": "auto"}
+    def get(host, path, **q):
+        with urllib.request.urlopen(urllib.request.Request(f"{host}{path}?" + urllib.parse.urlencode({**at, **q}), headers={"User-Agent": "home-dashboard"}), timeout=15) as f: return json.loads(f.read(300000))
+    try:
+        d = get(METEO, "/v1/forecast", current="temperature_2m,weather_code,precipitation", hourly="precipitation_probability,precipitation", daily="weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max", forecast_days=2)
+        try: air = round(get(AIR, "/v1/air-quality", current="us_aqi")["current"]["us_aqi"])
+        except (OSError, ValueError, KeyError, TypeError): air = None
+        h, y, c = d["hourly"], d["daily"], d["current"]; look = lambda code: next(((i, n) for k, i, n in SKY if code in k), ("\U0001F321", ""))
+        had[:] = time.monotonic(), {"now": round(c["temperature_2m"]), "wet": c["precipitation"] or 0, "sky": look(y["weather_code"][0]), "max": round(y["temperature_2m_max"][0]), "min": round(y["temperature_2m_min"][0]), "rain": y["precipitation_probability_max"][0] or 0, "air": air,
+                                    "hours": [(t, a or 0, b or 0) for t, a, b in zip(h["time"], h["precipitation_probability"], h["precipitation"])]}
+        return had[1]
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as e: print("weather:", type(e).__name__, flush=True); return None
+def birthday_line(b): return esc(b["text"]) + (f" turns {b['turns']}" if b.get("turns") else "")
+def due(items, now):
+    """What should have been said by now: [(key, line, button)] of today's things without a time, and [(key, message, button)] for the rest. A key names one item on one day, so a new time or date is announced again."""
+    t = now.strftime("%H:%M"); out = []; morning = []
+    for b in items:
+        d = b.get("days"); who = f" \u00b7 for {esc(b['who'])}" if b.get("who") else ""; me = (b["id"], b["text"])
+        if d is None or b.get("past") or "done" in b: continue
+        k = f"{b['id']}|{b['next']}|{b.get('time', '')}"
+        if b["type"] == "birthday":
+            if d == 0 and t >= MORNING: morning.append((k, "\U0001F382 " + birthday_line(b), None))
+            if d == 1 and t >= EVENING: out.append((k + "|before", card("\U0001F382", "Birthday tomorrow", [birthday_line(b)]), None))
+        elif b["type"] == "reminder" and d == 0:
+            if not b.get("time"):
+                if t >= MORNING: morning.append((k, "\u2022 " + esc(b["text"]) + who, me))
+            elif b["time"] <= t: out.append((k, card("\U0001F514", b["text"], ["\U0001F552 " + b["time"] + who]), me))
+    return morning, out
+def summary(items, now, w):
+    """The 08:00 message, or None when there is nothing to say"""
+    today = [x[1] for x in due(items, now.replace(hour=23, minute=59))[0]]
+    today += [f"\U0001F552 {b['time']}  {esc(b['text'])}" + (f" \u00b7 for {esc(b['who'])}" if b.get("who") else "") for b in sorted((b for b in items if b["type"] == "reminder" and b.get("days") == 0 and b.get("time") and not b.get("past") and "done" not in b), key=lambda b: b["time"])]
+    if not w and not today: return None
+    q = []
+    if w:
+        q = [f"{w['sky'][0]} {w['sky'][1]}, <b>{w['now']}\u00b0</b> now", f"\U0001F321 {w['min']}\u00b0 to {w['max']}\u00b0", f"\u2614 {w['rain']}% chance of rain"]
+        if w["air"] is not None: q.append(f"\U0001F343 Air quality {w['air']}, " + next(n for m, n in AIRS if w["air"] <= m))
+    return card("\u2600\ufe0f", "Good morning, it\u2019s " + now.strftime("%A %-d %B"), q, (["", "<b>Today</b>"] + today) if today else ["", "Nothing on the board today."])
+def once(now=None):
+    """Sends what is due and not sent yet. Returns how many messages went out."""
+    now = now or dt.datetime.now(); st = load(STATE); first = st is None; sent = {} if first else st; items = board(); morning, timed = due(items, now); n = 0; t = now.strftime("%H:%M"); whole = "summary|" + now.date().isoformat()
+    day = [m for m in morning if m[0] not in sent]; timed_new = [m for m in timed if m[0] not in sent]
+    def keep(keys):
+        for k in keys: sent[k] = int(now.timestamp())
+        for k in [k for k, v in sent.items() if now.timestamp() - v > 60 * 86400]: del sent[k]
+        write(STATE, sent)
+    if first: keep([m[0] for m in day + timed_new] + ([whole] if t >= MORNING else [])); return 0   # just installed: nothing from earlier today
+    for k, text, b in timed_new: send(text, buttons=[b] if b else ()); keep([k]); n += 1
+    if whole not in sent and MORNING <= t < "12:00":
+        w = weather()
+        if not w and t < "08:10": return n   # the weather gets ten minutes
+        text = summary(items, now, w)
+        if text: send(text, buttons=[m[2] for m in day if m[2]]); n += 1
+        keep([whole] + [m[0] for m in day])
+    elif day: send(card("\U0001F4CC", "For today", (), [m[1] for m in day]), buttons=[m[2] for m in day if m[2]]); keep([m[0] for m in day]); n += 1
+    return n
+def loop():
+    bad = 0; threading.Thread(target=listen, daemon=True).start()
+    while True:
+        if not os.path.exists(SAFE):   # safe mode: no internet, so wait
+            try:
+                once()
+                if bad: print("Working again", flush=True)
+                bad = 0
+            except Exception as e:
+                bad += 1
+                if bad in (3, 60) and os.path.exists(TG): print("Could not send or read the board, still trying:", type(e).__name__, e, flush=True)
+        time.sleep(min(300, 20 * (1 + bad)))
+
+# ---- weekly health ----
+REFRESH = None   # if your router refreshes its connection every night, put the times here, such as ("04:59", "05:15"), and it is not told as a fault
+def refresh_time(t): return bool(REFRESH) and REFRESH[0] <= time.strftime("%H:%M", time.localtime(t)) <= REFRESH[1]
+def records(days=7):
+    out = []; since = time.time() - days * 86400
+    for p in sorted(glob.glob(DIAG + "/20*.jsonl")):
+        for l in open(p):
+            try: r = json.loads(l)
+            except ValueError: continue
+            if r.get("t", 0) >= since: out.append(r)
+    return out
+def groups(ts, gap=600):
+    """Moments close together count as one event"""
+    n = 0; last = 0
+    for t in ts: n += t - last > gap; last = t
+    return n
+def health():
+    """(all well?, text)"""
+    now = time.time(); bad = []; ok = []; R = records()
+    say = lambda good, text: (ok if good else bad).append(text)
+    if not R or now - R[-1]["t"] > 900: bad.append("The fault log (home-diag) is not running")
+    # drives
+    smart = next((r["smart"] for r in reversed(R) if r.get("smart")), {}); ill = [k for k, s in smart.items() if s.get("ok") is False or s.get("pending") or s.get("uncorrectable")]
+#@if DATA_DRIVE
+    if not os.path.ismount(E("NOTIFY_DATA", "/srv/data")): bad.append("The data drive is not available")
+    else:
+        f = shutil.disk_usage(E("NOTIFY_DATA", "/srv/data")); s = shutil.disk_usage("/"); tight = f.free < min(50e9, f.total / 10) or s.free < min(20e9, s.total / 10)
+        say(not tight, f"{'Space is running out' if tight else 'Free space'}: {f.free / 1e9:.0f} GB for media, {s.free / 1e9:.0f} GB for the system")
+#@end
+    say(not ill and bool(smart), "Drives are healthy" if smart and not ill else f"Drive {', '.join(ill)} reports problems" if ill else "The drives' health could not be read")
+    # backup and updates
+#@if DATA_DRIVE
+    b = load(SITE + "/backup.json", {}); age = (now - b.get("time", 0)) / 3600
+    say(bool(b.get("ok")) and age < 30 and not b.get("near"), f"Last backup {time.strftime('%a %H:%M', time.localtime(b['time']))}, {b.get('gb')} of {b.get('limit')} GB used" + ("" if b.get("ok") else ", and the newest try FAILED") if b.get("time") else "No backup found")
+#@end
+    u = load(SITE + "/updates.json", {})
+    if u.get("failed"): bad.append("App update failed: " + ", ".join(u["failed"]))
+    elif now - u.get("time", 0) > 8 * 86400: bad.append("The apps' weekly update has not run")
+    else: ok.append("Apps updated: " + ", ".join(u["updated"]) if u.get("updated") else "Apps are up to date")
+    l = load(RESTART) or {}
+    if now - l.get("time", 0) < 7 * 86400: say(l.get("ok") is not False, l["text"])
+    # network
+    quiet = [r for r in R if not refresh_time(r["t"]) and not r.get("safe")]
+    out = [r["t"] for r in quiet if (r["ping"].get("internet") or [100])[0] >= 50]
+    drops = []
+    for a, c in zip(R, R[1:]):
+        x, y = a["link"].get("changes"), c["link"].get("changes")
+        if c["t"] - a["t"] < 300 and not refresh_time(c["t"]) and (x is not None and y is not None and y > x or a["link"]["use"] == "cable" != c["link"]["use"]): drops.append(c["t"])
+    say(len(out) < 15, f"Internet away for about {len(out)} min" if out else "Internet never away"); n = groups(drops)
+    say(n < 3, f"The server's cable dropped {n} time{'s' if n != 1 else ''}" if n else "The server's cable was steady")
+    six = E("NOTIFY_SIX", "2606:4700:4700::1111")
+    if not os.path.exists(SAFE): v6 = bool(re.search(r"[1-9]\d* received", run("ping", "-6", "-q", "-c3", "-W2", six))); say(v6, "IPv6 works" if v6 else "IPv6 is not working (normal internet can still be fine)")
+    # server
+    temp = [r["temp"] for r in R if r.get("temp") is not None]
+    if temp: say(max(temp) < 85, f"Temperature {round(sum(temp) / len(temp))} \u00b0C on average, {max(temp)} at most")
+    now_bad = [x[5:] for x in (R[-1]["faults"] if R else []) if x.startswith("app: ")]; units = [x.split()[0] for x in run("systemctl", "--failed", "--no-legend", "--plain").splitlines() if x.strip()]
+    if now_bad: bad.append("Apps not working now: " + ", ".join(now_bad))
+    if units: bad.append("Services that failed: " + ", ".join(units))
+    if os.path.exists(SAFE): bad.append("Safe mode is on")
+    return not bad, "\n".join(["\u26a0\ufe0f " + x for x in bad] + ["\u2713 " + x for x in ok])
+def main():
+    a = sys.argv[1:]; os.umask(0o077)
+    if a == ["run"]: return loop()
+    if a and a[0] == "health":
+        good, text = health(); title = "Home server: all well this week" if good else "Home server: something needs a look"
+        if a[1:] != ["send"]: return print(title + "\n\n" + text)
+        l = [esc(x) for x in text.split("\n")]; bad = [x for x in l if x.startswith("\u26a0")]; ok = [x for x in l if x not in bad]
+        text = card("\U0001F7E2" if good else "\U0001F7E1", title, bad or ok, () if good else [f"<blockquote expandable><b>Everything else is fine</b>\n" + "\n".join(ok) + "</blockquote>"] if ok else ())
+        for i in range(12):   # the internet may be away for a moment
+            try: return send(text, quiet=good)
+            except OSError as e: print("Could not send, trying again in 5 minutes:", type(e).__name__, flush=True); time.sleep(300)
+        sys.exit("The health message was not sent")
+    if len(a) == 2 and a[0] == "restart": return restart_ask(a[1])
+    if a and a[0] == "morning":
+        text = summary(board(), dt.datetime.now(), weather()) or "Nothing to say today"
+        return send(text, quiet=True) if a[1:] == ["send"] else print(html.unescape(re.sub(r"<[^>]+>", "", text)))
+    if len(a) == 2 and a[0] == "send": return send(card({"Server restarted": "\U0001F7E2", "Restart postponed": "\u23F3"}.get(a[1], "\U0001F534" if "look" in a[1] or "failed" in a[1] else "\U0001F5A5"), a[1], [esc(l) for l in sys.stdin.read().strip().split("\n") if l]), quiet=night())
+    if a == ["test"]: send(card("\U0001F535", "Test", ["Messages from the home server arrive here."])); return print("Sent")
+    if a and a[0] == "telegram":
+        if os.geteuid(): sys.exit("Run it with sudo")
+        if a[1:] == ["off"]:
+            if os.path.exists(TG): os.unlink(TG)
+            return print("The bot is forgotten here. Delete it in @BotFather too if you don't need it.")
+        return setup()
+    print(__doc__)
+if __name__ == "__main__": main()

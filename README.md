@@ -8,11 +8,14 @@ Turns a spare laptop or PC into a private home server, step by step.
 | Your films, shows and photos | Jellyfin |
 | One home page for everything, at `http://goto`, with widgets you place yourself | Caddy and small programs in this kit |
 | Secure access from anywhere, nothing open on your router | Tailscale |
-| A map of your home network, monitoring and speed tests | This kit, Uptime Kuma, Speedtest Tracker |
+| A map of your home network, and uptime of everything for a year | This kit |
+| A family board with notes, to-do lists, reminders and birthdays | This kit |
 | Faults in plain words, and the logs of the server and its apps for 7 days | This kit |
 | Safe mode: one switch that cuts the server off from the internet | This kit |
 | File sharing | Samba |
 | Nightly backups, weekly updates that undo themselves if an app breaks | This kit, Borg |
+| Optional: reminders and alerts in a Telegram group, with buttons and help | This kit, your own free bot |
+| Optional: internet speed tests with graphs | This kit, Ookla's Speedtest program |
 | Optional: CCTV live view, VPN exit node, wall display with screensaver, cable with Wi-Fi backup | go2rtc, gluetun, Chromium, this kit |
 
 ## What you need
@@ -55,7 +58,7 @@ sudo ./install.sh check         # test the result
 | `files/` | Everything that goes on the server. `@@NAME@@` is filled in from your settings |
 
 ## Credits
-The fonts are Inter, Nunito, Source Serif 4 and JetBrains Mono, under the SIL Open Font License ([licence](docs/font-license.txt)). AdGuard Home, Jellyfin, Uptime Kuma, Speedtest Tracker, go2rtc, gluetun, Caddy, Tailscale and Borg are separate projects with their own licences. The kit downloads them and is not connected to them.
+The fonts are Inter, Nunito, Source Serif 4 and JetBrains Mono, under the SIL Open Font License ([licence](docs/font-license.txt)). AdGuard Home, Jellyfin, go2rtc, gluetun, Caddy, Tailscale and Borg are separate projects with their own licences. The kit downloads them and is not connected to them. Speedtest is a program of Ookla, free for personal use only; the kit downloads it from Ookla if you say yes to its terms. Weather comes from [Open-Meteo](https://open-meteo.com).
 
 ## Licence
 [MIT](LICENSE): use and change it freely, at your own risk. The fonts have their own licence, see Credits.

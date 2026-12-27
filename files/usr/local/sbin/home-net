@@ -2,8 +2,14 @@
 # Uses the network cable when it works, and Wi-Fi when it doesn't. Only one is on at a time.
 # The cable borrows the Wi-Fi card's hardware address, so the router gives both the same address (@@LAN_IP@@).
 # Wi-Fi itself is set up in /etc/network/interfaces as before; the cable in /etc/network/interfaces.d/lan.
+# When the router doesn't answer but at least two other devices at home do (Wi-Fi units, camera), the cable is fine and is kept,
+# so the pages work at home while the router is off. That needs two or more of them in your settings.
 # To go back to Wi-Fi only: sudo systemctl disable --now home-net, then restart the server.
 W=@@WIFI_IF@@; IP=@@LAN_IP@@; GW=@@ROUTER_IP@@; MAC=$(cat /sys/class/net/$W/address); hold=0; tried=0; bad=0
+R=/run/home-net; KNOWN=/var/lib/home-net/known; mkdir -p $R /var/lib/home-net; away=0; back=0; asked=0; others=0; last=""; seen=""; looked=0; from=own
+MACS=$(python3 -I -c 'import json
+c=json.load(open("/etc/home-map.json"))
+print("|".join(d["mac"].lower() for d in c.get("decos",[])+[c.get("camera") or {}] if d.get("mac")))' 2>/dev/null)
 say(){ echo "$*"; }
 adapter(){ local d; for d in /sys/class/net/@@CABLE_IF@@ /sys/class/net/enx*; do [ -e "$d/device" ] && { basename "$d"; return; }; done; return 1; }
 cable(){ [ "$(cat "/sys/class/net/$1/carrier" 2>/dev/null)" = 1 ]; }
@@ -11,22 +17,43 @@ isup(){ ifquery --state "$1" >/dev/null 2>&1; }
 ready(){ # switch the adapter on so it can tell whether a cable is in, without using it yet
   [ "$(cat /sys/class/net/$1/flags)" != "" ] && (( $(cat /sys/class/net/$1/flags) & 1 )) && [ "$(cat /sys/class/net/$1/address)" = "$MAC" ] && return
   echo 0 > /proc/sys/net/ipv6/conf/$1/accept_ra; ip link set "$1" down; ip link set "$1" address "$MAC"; ip link set "$1" up; sleep 4; }
-works(){ local i; for i in 1 2 3 4 5 6 7 8 9 10; do ip -4 -br addr show "$1" 2>/dev/null | grep -q " $IP/" && ping -q -c1 -W1 -I "$1" $GW >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+has(){ ip -4 -br addr show "$1" 2>/dev/null | grep -q " $IP/"; }
+# addresses of the Wi-Fi units and the camera, remembered for when the router is off
+learn(){ local n; [ -n "$MACS" ] || return; n=$(ip -4 neigh show dev "$1" 2>/dev/null | grep -iE "lladdr ($MACS) .*(REACHABLE|STALE|DELAY)" | awk '{print $1}' | grep -vxF "$GW" | grep "^${GW%.*}\." | sort -u)
+  [ -n "$n" ] && (( $(wc -l <<<"$n") >= $(cat $KNOWN 2>/dev/null | wc -l) )) && [ "$n" != "$(cat $KNOWN 2>/dev/null)" ] && echo "$n" > $KNOWN; }
+# how many of them answer. Two are needed: one may be just the unit the cable goes into
+count(){ local a p=() n=0; learn "$1"; for a in $(cat $KNOWN 2>/dev/null); do ping -q -c2 -i0.3 -W1 -I "$1" "$a" >/dev/null 2>&1 & p+=($!); done; for a in "${p[@]}"; do wait "$a" && n=$((n + 1)); done; others=$n; (( n >= 2 )); }
+works(){ local i; for i in $(seq 15); do has "$1" && { ping -q -c1 -W1 -I "$1" $GW >/dev/null 2>&1 || count "$1"; } && return 0; sleep 1; done; return 1; }
+# kept in /run/home-net/state: what is used, whose address it is (router = given by it, own = set by the server itself)
+note(){ local a=none s; if has "$1"; then
+    if [ "$1$3" != "$seen" ] || (( SECONDS - looked >= 300 )); then seen=$1$3; looked=$SECONDS; from=own; timeout 5 dhcpcd -U "$1" 2>/dev/null | grep -q '^dhcp_server_identifier=' && from=router; fi
+    a=$from; else seen=""; fi
+  s="\"use\": \"$2\", \"address\": \"$a\", \"router\": $3, \"others\": $others"; addr=$a; [ "$s" = "$last" ] || { last=$s; echo "{$s}" > $R/state.new; mv $R/state.new $R/state; }; }
+# the router is back: ask it for the address again, so it knows it is taken
+again(){ (( asked > 0 && SECONDS - asked < 600 )) && return; asked=$SECONDS; say "The router is back. Asking it for the usual address"; timeout 20 dhcpcd -n "$1" >/dev/null 2>&1; sleep 8; seen=""; }
 # a cable can look plugged in and still not carry anything, so ask the router: at least 3 of 4 answers
-steady(){ local n; n=$(ping -q -c4 -i0.3 -W1 -I "$1" $GW 2>/dev/null | sed -n 's/.* \([0-9]*\) received.*/\1/p'); (( ${n:-0} >= 3 )); }
-wifi(){ isup $W && return; (( SECONDS - tried < 20 && tried > 0 )) && return; tried=$SECONDS; timeout 60 ifup $W >/dev/null 2>&1; works $W && say "Using Wi-Fi" || say "Wi-Fi is not connected yet"; }
+steady(){ local n; n=$(ping -q -c4 -i0.3 -W1 -I "$1" $GW 2>/dev/null | sed -n 's/.* \([0-9]*\) received.*/\1/p'); (( ${n:-0} >= 3 )) && {
+    (( away > 0 )) && { say "The router answers again after $((SECONDS - away)) seconds. The cable was kept"; away=0; }
+    others=0; back=$((back + 1)); learn "$1"; note "$1" cable true; [ "$addr" = own ] && (( back >= 5 )) && again "$1"; return 0; }
+  back=0; if has "$1" && count "$1"; then
+    (( away == 0 )) && { away=$SECONDS; say "The router doesn't answer, but $others other devices do. Keeping the cable"; }
+    note "$1" cable false; return 0; fi
+  note "$1" cable false; return 1; }
+onwifi(){ local r=false; ping -q -c1 -W1 -I $W $GW >/dev/null 2>&1 && r=true; others=0; if $r; then learn $W; else count $W; fi; note $W wifi $r
+  if $r && [ "$addr" = own ]; then back=$((back + 1)); (( back >= 5 )) && again $W; else back=0; fi; }
+wifi(){ isup $W && { onwifi; return; }; (( SECONDS - tried < 20 && tried > 0 )) && return; tried=$SECONDS; timeout 60 ifup $W >/dev/null 2>&1; works $W && say "Using Wi-Fi" || say "Wi-Fi is not connected yet"; }
 drop(){ local d; for d in $(ifquery --state | sed -n 's/=lan$//p'); do timeout 20 ifdown --force "$d=lan" >/dev/null 2>&1 || timeout 20 ifdown --force "$d" >/dev/null 2>&1; done; }
 for i in $(seq 60); do [ "$(systemctl is-active ifup@$W)" = activating ] || break; sleep 1; done
 while :; do
   d=$(adapter); on=$(ifquery --state | sed -n 's/=lan$//p' | head -1)
   if [ -n "$on" ]; then
-    if [ "$on" != "$d" ] || ! cable "$on"; then sleep 2; { [ "$on" = "$(adapter)" ] && cable "$on"; } || { say "Cable lost, changing to Wi-Fi"; drop; tried=0; bad=0; wifi; }
+    if [ "$on" != "$d" ] || ! cable "$on"; then sleep 2; { [ "$on" = "$(adapter)" ] && cable "$on"; } || { say "Cable lost, changing to Wi-Fi"; drop; away=0; tried=0; bad=0; wifi; }
     elif steady "$on"; then (( bad > 0 )) && bad=$((bad - 1))
     else
       bad=$((bad + 2))
       if (( bad >= 6 )); then
         say "The cable is plugged in but not working. Changing to Wi-Fi, trying the cable again in 10 minutes"
-        drop; tried=0; bad=0; hold=$((SECONDS + 600)); wifi
+        drop; away=0; tried=0; bad=0; hold=$((SECONDS + 600)); wifi
         works $W || hold=$((SECONDS + 60)) # Wi-Fi is no better, so the cable may not be to blame
       fi
     fi

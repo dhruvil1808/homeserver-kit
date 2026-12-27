@@ -2,10 +2,10 @@ The backups are in the "repo" folder, made with Borg (apt install borgbackup). R
   export BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK=yes; R=/srv/data/.system-backup/repo
   borg list $R                     shows the backups (NAME below)
 
-ONE APP (example: Uptime Kuma)
-  cd /opt/apps/uptime-kuma && docker compose stop && mv data data.old
-  cd / && borg extract $R::NAME opt/apps/uptime-kuma/data
-  cd /opt/apps/uptime-kuma && docker compose up -d        then delete data.old
+ONE APP (example: Jellyfin)
+  cd /opt/apps/jellyfin && docker compose stop && mv config config.old
+  cd / && borg extract $R::NAME opt/apps/jellyfin/config
+  cd /opt/apps/jellyfin && docker compose up -d        then delete config.old
 
 NEW SYSTEM DRIVE
   1. Start from a Debian live USB, install cryptsetup and borgbackup. Unlock this drive with the recovery key:

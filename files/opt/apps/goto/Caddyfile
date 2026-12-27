@@ -12,7 +12,7 @@
 }
 (apps) {
 	# Apps below keep their own caching, or they would reload everything each time
-	@own not path /movies/* /photos/* /adblocker/* /speedtest/* /assets/* /upload/* /fonts/*
+	@own not path /movies/* /photos/* /adblocker/* /fonts/*
 	header @own Cache-Control "no-store"
 	redir / /home 302
 	@ads {
@@ -30,13 +30,12 @@
 		not path /photos/
 	}
 	redir @photos /photos/ 302
-	@kuma path_regexp (?i)^/(kuma|status|uptime)/?$
-	redir @kuma /kuma/dashboard 302
-	@speed {
-		path_regexp (?i)^/(speed|speedtest)/?$
-		not path /speedtest/
-	}
-	redir @speed /speedtest/ 302
+	@monitors path_regexp (?i)^/(status|monitors)/?$
+	redir @monitors /uptime 302
+	@logs path_regexp (?i)^/logs?/?$
+	redir @logs /uptime?log 302
+	@speed path_regexp (?i)^/(speed/?|speedtest/.+)$
+	redir @speed /speedtest 302
 	@tailscale path_regexp (?i)^/tailscale/?$
 	redir @tailscale https://login.tailscale.com/admin/machines 302
 	@router path_regexp (?i)^/router/?$
@@ -62,33 +61,6 @@
 			header_down Set-Cookie "(?i)Path=/" "Path=/adblocker/"
 		}
 	}
-	# Its nginx config (site-confs/default.conf) adds /speedtest to links when it sees this header
-	handle_path /speedtest/* {
-		reverse_proxy @@LAN_IP@@:8765 {
-			header_up X-Goto-App speedtest
-			header_down Location "^/(admin|login|getting-started)" "/speedtest/$1"
-		}
-	}
-
-	# Uptime Kuma has no sub-address setting. kuma.html is its own page plus a <base> line,
-	# which moves its pages under /kuma/. Its files and live connection stay at the top level.
-	handle /_kuma {
-		rewrite * /dashboard
-		reverse_proxy @@LAN_IP@@:3001
-	}
-	handle /kuma/* {
-		root * /srv
-		rewrite * /kuma.html
-		templates
-		file_server
-	}
-	@kumafiles path /assets/* /socket.io/* /upload/* /icon.svg /apple-touch-icon.png /manifest.json /api/entry-page /api/push/* /api/badge/* /api/status-page/*
-	handle @kumafiles {
-		reverse_proxy @@LAN_IP@@:3001
-	}
-	@kumapages path /dashboard /dashboard/* /status/* /manage-status-page /page-not-found
-	redir @kumapages /kuma{uri} 302
-
 	# Status lamps on the home page
 	handle /up/ads {
 		rewrite * /login.html
@@ -102,13 +74,9 @@
 		rewrite * /health
 		reverse_proxy @@LAN_IP@@:8096
 	}
-	handle /up/kuma {
-		rewrite * /dashboard
-		reverse_proxy @@LAN_IP@@:3001
-	}
 	handle /up/speed {
-		rewrite * /api/healthcheck
-		reverse_proxy @@LAN_IP@@:8765
+		rewrite * /health
+		reverse_proxy unix//run/home-speed/api.sock
 	}
 	# Answers only while the server is connected to Tailscale
 	handle /up/tailscale {
@@ -223,10 +191,21 @@
 	handle_path /api/logs/* {
 		reverse_proxy unix//run/home-logs/api.sock
 	}
-	@logs path_regexp (?i)^/logs?/?$
-	handle @logs {
+	# Speed test (home-speed)
+	@speedpage path_regexp (?i)^/speedtest/?$
+	handle @speedpage {
 		root * /srv
-		rewrite * /logs.html
+		rewrite * /speed.html
+		file_server
+	}
+	handle_path /api/speed/* {
+		reverse_proxy unix//run/home-speed/api.sock
+	}
+	# Monitors: uptime, faults and the log (home-uptime, home-logs)
+	@uptime path_regexp (?i)^/uptime/?$
+	handle @uptime {
+		root * /srv
+		rewrite * /uptime.html
 		file_server
 	}
 	handle_path /api/system/* {

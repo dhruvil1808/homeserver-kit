@@ -1,0 +1,21 @@
+[Unit]
+Description=Alerts to the Telegram group: power, camera, drives, sign-ins, rain, new movies
+After=network.target home-diag.service srv-data.mount
+[Service]
+ExecStart=/usr/local/sbin/home-watch run
+StateDirectory=home-watch
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=30
+Nice=10
+MemoryMax=150M
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/home-notify
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+[Install]
+WantedBy=multi-user.target

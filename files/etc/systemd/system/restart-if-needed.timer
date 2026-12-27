@@ -1,0 +1,8 @@
+# 05:15 tells the group, 05:45 restarts. No Persistent: a missed one waits for the next Sunday, never restarts in the daytime
+[Unit]
+Description=Weekly restart, only if an update needs it
+[Timer]
+OnCalendar=Sun 05:15
+AccuracySec=1min
+[Install]
+WantedBy=timers.target

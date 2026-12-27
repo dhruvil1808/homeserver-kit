@@ -1,0 +1,216 @@
+#!/usr/bin/python3 -I
+"""Alerts to the family's Telegram group when something happens: power cuts, internet, ad blocker, apps, backups, camera, drives and space, sign-ins and wrong passwords, rain, new movies and shows.
+  home-watch run        the service
+  home-watch now        what it sees at this moment, printed only
+Something wrong is told once, and again when it is over. What could not be sent (no internet) is sent later. Messages go through home-notify.
+State: /var/lib/home-watch/state.json. Limits are at the top of each part."""
+import datetime as dt, glob, importlib.machinery, importlib.util, ipaddress, json, os, re, shutil, subprocess, sys, time
+sys.dont_write_bytecode = True
+E = os.environ.get; L = importlib.machinery.SourceFileLoader("home_notify", E("WATCH_NOTIFY", "/usr/local/sbin/home-notify")); N = importlib.util.module_from_spec(importlib.util.spec_from_loader("home_notify", L)); L.exec_module(N)
+STATE = E("WATCH_STATE", "/var/lib/home-watch/state.json"); POWER = E("WATCH_POWER", "/sys/class/power_supply"); DATA = E("WATCH_DATA", "/srv/data"); card, esc = N.card, N.esc
+RED, GREEN = "\U0001F534", "\U0001F7E2"; S = {}
+def save(): N.write(STATE, S)
+def tell(text, quiet=False): N.send(text, quiet=quiet)
+def at(t): return time.strftime("%H:%M" if time.strftime("%F", time.localtime(t)) == time.strftime("%F") else "%a %H:%M", time.localtime(t))
+def lasted(s):
+    m = max(1, round(s / 60)); return f"{m} min" if m < 60 else f"{m // 60} h {m % 60} min" if m < 2880 else f"{m // 1440} days"
+def judge(name, bad, down, up, delay=0, settle=60, quiet=False, now=None):
+    """Tells once when something has been wrong for `delay` seconds and once when it is right again. down() and up() give (title, lines)"""
+    now = now or time.time(); a = S.setdefault("wrong", {}); s = a.get(name)
+    if bad:
+        if not s: s = a[name] = {"since": now}
+        s["last"] = now; s.pop("good", None)
+        if not s.get("told") and now - s["since"] >= delay:
+            t, l = down(); tell(card(RED, t, [f"\U0001F552 Since {at(s['since'])}"] + l), quiet); s["told"] = True; save()
+    elif s:
+        s.setdefault("good", now); late = not s.get("told") and s["last"] - s["since"] >= delay   # it was wrong long enough, but could not be told
+        if not s.get("told") and not late: del a[name]
+        elif now - s["good"] >= settle: t, l = up(); tell(card(GREEN, t, [f"\U0001F552 {at(s['since'])} to {at(s['good'])}, {lasted(s['good'] - s['since'])}"] + l), quiet); del a[name]; save()
+def rd(p, other=None):
+    try: return open(p).read().strip()
+    except OSError: return other
+
+# ---- power: a laptop runs on its battery when the mains is gone. Nothing happens here on a computer without one ----
+def supply(kind):
+    return next((os.path.dirname(p) for p in sorted(glob.glob(POWER + "/*/type")) if rd(p) == kind), POWER + "/none")
+def battery():
+    b = supply("Battery") + "/"; n = int(rd(b + "capacity", "0")); use = int(rd(b + "current_now") or rd(b + "power_now") or 0); left = int(rd(b + "charge_now") or rd(b + "energy_now") or 0)
+    return n, f", about {lasted(left / use * 3600)} left" if use > 50000 and left and rd(b + "status") == "Discharging" else ""
+def power():
+    on = rd(supply("Mains") + "/online")
+    if on not in ("0", "1") or not os.path.isdir(supply("Battery")): return   # not a laptop
+    n, left = battery()
+    judge("power", on == "0", lambda: ("Power cut", [f"\U0001F50B The server runs on its battery: {n}%{left}"]), lambda: ("Power is back", [f"\U0001F50B Battery {n}%, charging"]), delay=20, settle=20, quiet=N.night())
+    s = S.get("wrong", {}).get("power")
+    if s and s.get("told") and on == "0":
+        for level in (20, 50):
+            if n <= level and s.get("level", 101) > level:
+                tell(card(RED, f"Battery at {n}%", [f"No power since {at(s['since'])}{left}."] + (["The server goes off when it is empty."] if level == 20 else [])), quiet=level == 50 and N.night()); s["level"] = level; save(); break
+
+# ---- camera and drives, from home-diag's log ----
+SPACE = [("system", "The system drive", "/", 20e9)]
+#@if DATA_DRIVE
+SPACE.append(("data", "The data drive", DATA, 50e9))
+#@end
+def newest(n=400):
+    out = []
+    for p in sorted(glob.glob(N.DIAG + "/20*.jsonl"))[-2:]:
+        with open(p, "rb") as f:
+            f.seek(0, 2); f.seek(max(0, f.tell() - 1500 * n)); part = f.read().split(b"\n")
+        for l in part:
+            try: out.append(json.loads(l))
+            except ValueError: pass
+    return out
+def devices():
+    R = newest(); now = time.time()
+    if not R or now - R[-1]["t"] > 300: return   # home-diag's own absence is in the weekly message
+    r = R[-1]; lost = lambda k: (r["ping"].get(k) or [100])[0] >= 50
+    if not lost("router") and "camera" in r["ping"]:   # the whole network away isn't the camera's fault
+        judge("camera", lost("camera") and r.get("camera_ms") is None, lambda: ("Camera is offline", ["\U0001F4F7 It doesn\u2019t answer. Check its power and cable."]), lambda: ("Camera is back", []), delay=600, settle=120)
+    for k, name, path, _ in SPACE:
+        up = (r.get("drives") or {}).get(k)
+        if up is not None: judge("drive " + k, up is False, lambda: (name + " is not available", ["\U0001F4BE Movies, photos and backups may not work." if k == "data" else "\U0001F4BE Look at the server soon."]), lambda: (name + " is back", []), delay=300, settle=120)
+    ill = {}
+    for x in R:
+        for k, v in (x.get("smart") or {}).items(): ill[k] = v.get("ok") is False or bool(v.get("pending")) or bool(v.get("uncorrectable"))
+    for k, bad in ill.items(): judge("health " + k, bad, lambda: ("A drive reports problems", [f"\U0001F4BE Drive {esc(k)}. Make sure important files have another copy."]), lambda: ("The drive reports no more problems", [f"\U0001F4BE Drive {esc(k)}"]), settle=3600)
+
+# ---- internet, ad blocker, apps and backups ----
+BACKUP = E("WATCH_BACKUP", "/opt/apps/goto/site/backup.json"); APP = {"goto": "Hub pages", "jellyfin": "Movies and photos", "go2rtc": "Camera player", "proton-vpn": "VPN", "proton-tailscale": "VPN (Tailscale)", "docker not answering": "Docker, which runs the apps,"}
+def services():
+    R = newest(); now = time.time(); wrong = S.setdefault("wrong", {})
+    if not R or now - R[-1]["t"] > 300: return
+    r = R[-1]; lost = lambda k: (r["ping"].get(k) or [100])[0] >= 50; away = lost("internet") and not r.get("safe")
+    if "internet" in r["ping"] and not (away and "internet" not in wrong and N.refresh_time(now)):   # a router that refreshes itself every night is not a fault, see REFRESH in home-notify
+        if away and lost("router"): S["router_away"] = True
+        elif not away and "internet" not in wrong: S["router_away"] = False
+        why = lambda: ["\U0001F4E1 The router didn\u2019t answer the server either."] if S.get("router_away") else ["\U0001F4E1 The router was working."]
+        judge("internet", away, lambda: ("No internet", why()), lambda: ("The internet is back", why()), delay=180, settle=60, quiet=N.night())
+    d = next((x for x in reversed(R) if x.get("dns")), None)   # asked every 5 minutes, every minute while it fails
+    if d and now - d["t"] < 420 and not away:
+        judge("ads", d["dns"].get("adguard") is None and d["dns"].get("direct") is not None, lambda: ("The ad blocker is not answering", ["\U0001F310 Websites may not open at home."]), lambda: ("The ad blocker works again", []), delay=180, settle=60)
+    bad = set(r.get("apps_bad") or []); none = "docker not answering"; bad = {none} if none in bad else bad
+    units = {"service " + u for u in r.get("units_bad") or [] if not u.startswith("backup-system")}   # backups have their own alert
+    for k in sorted(bad | units | {k[4:] for k in wrong if k.startswith("app ")}):
+        if none in bad and k != none and not k.startswith("service "): continue   # can't tell
+        name = APP.get(k) or (k[8:].removesuffix(".service") if k.startswith("service ") else k)
+        judge("app " + k, k in bad or k in units, lambda: (name + " stopped working", ["\U0001F5A5 A part of the server" if k in units else "\U0001F5A5 An app on the server"]), lambda: (name + " works again", []), delay=300, settle=120, quiet=N.night())
+def backups():
+    b = N.load(BACKUP) or {}; now = time.time(); t = b.get("time", 0); old = now - t > 26 * 3600
+    judge("backup", not b.get("ok") or old, lambda: ("The backup didn\u2019t work" if not b.get("ok") else "No backup last night", [f"\U0001F4BE The last good one is from {time.strftime('%A %d %B, %H:%M', time.localtime(t))}." if t else "\U0001F4BE There is no good backup yet."]), lambda: ("Backups work again", [f"\U0001F4BE {b.get('gb')} GB of {b.get('limit')} GB used"]), quiet=N.night())
+    judge("backup room", bool(b.get("near") or b.get("dropped")), lambda: ("Backups are almost at their limit", [f"\U0001F4BE {b.get('gb')} GB of {b.get('limit')} GB used"] + (["The oldest ones were removed to make room."] if b.get("dropped") else [])), lambda: ("Backups have room again", [f"\U0001F4BE {b.get('gb')} GB of {b.get('limit')} GB used"]), quiet=N.night())
+SPEED = E("WATCH_SPEED", "/opt/apps/goto/site/speed.json")
+def speed():
+    """One slow test can be chance; three in a row aren't (home-speed counts them)"""
+    d = N.load(SPEED) or {}; s = d.get("slow") or {}; u = d.get("usual"); n = s.get("n", 0)
+    if not u or time.time() - d.get("time", 0) > 2 * 86400: return   # no new tests, so nothing to say
+    now = lambda: [f"\u2b07\ufe0f Download {d['down']} Mbps, usually {round(u['down'])}", f"\u2b06\ufe0f Upload {d['up']} Mbps, usually {round(u['up'])}"]
+    judge("speed", n >= 3, lambda: ("The internet is slow", [f"\U0001F4C9 The last {n} speed tests were far below normal, since {time.strftime('%A %H:%M', time.localtime(s['since']))}."] + now() + (["\U0001F4F6 The server is on Wi-Fi, which can be the reason."] if d.get("via") == "wifi" else [])), lambda: ("The internet speed is normal again", now()), quiet=N.night())
+def space():
+    for k, name, path, low in SPACE:
+        if path != "/" and not os.path.ismount(path): continue
+        u = shutil.disk_usage(path); free = u.free; low = min(low, u.total / 10); was = "space " + k in S.get("wrong", {})
+        judge("space " + k, free < low * (1.1 if was else 1), lambda: (name + " is almost full", [f"\U0001F4BE {free / 1e9:.0f} GB left"]), lambda: (name + " has space again", [f"\U0001F4BE {free / 1e9:.0f} GB free"]))
+
+# ---- security: sign-ins over SSH from a place or with a key not seen before, and wrong passwords ----
+def where(ip):
+    try: a = ipaddress.ip_address(ip)
+    except ValueError: return "unknown"
+    if a in ipaddress.ip_network("172.16.0.0/12"): return "the server\u2019s own screen"
+    if a.version == 6 and a.is_global: return "IPv6, can be home or outside"
+    return "Tailscale" if a.version == 4 and a in ipaddress.ip_network("100.64.0.0/10") else "home network" if a.is_private or a.is_link_local else "NOT from home"
+def journal(*a):
+    out = []
+    for l in subprocess.run(["journalctl", "-u", "ssh", "-u", "home-system", "-o", "json", "--no-pager", "--output-fields=MESSAGE", *a], capture_output=True, text=True, timeout=60).stdout.splitlines():
+        try: d = json.loads(l)
+        except ValueError: continue
+        if isinstance(d.get("MESSAGE"), str): out.append((int(d["__REALTIME_TIMESTAMP"]) / 1e6, d["__CURSOR"], d["MESSAGE"]))
+    return out
+def security():
+    c = S.get("security")
+    if not c:   # first time: everything from the last week counts as known
+        J = journal("--since", "-7d"); c = S["security"] = {"cursor": J[-1][1] if J else None, "known": [], "tries": []}
+        for _, _, m in J:
+            q = re.match(r"Accepted \S+ for (\S+) from (\S+) port \d+ ssh2(?:: \S+ (\S+))?", m)
+            if q and f"{q[1]}|{q[2]}|{q[3]}" not in c["known"]: c["known"].append(f"{q[1]}|{q[2]}|{q[3]}")
+        return save()
+    for t, cur, m in journal(*(["--after-cursor", c["cursor"]] if c["cursor"] else ["--since", "-2min"])):
+        q = re.match(r"Accepted (\S+) for (\S+) from (\S+) port \d+ ssh2(?:: \S+ (\S+))?", m)
+        if q and (k := f"{q[2]}|{q[3]}|{q[4]}") not in c["known"]:
+            same = any(x.endswith("|" + str(q[4])) for x in c["known"])
+            tell(card("\U0001F6E1", "New sign-in to the server", [f"\U0001F552 {at(t)}", f"\U0001F464 {esc(q[2])}", f"\U0001F4CD {esc(q[3])}, {where(q[3])}", "\U0001F511 A key used before, from a new address" if same else "\U0001F511 <b>A key not seen before</b>"], ["<i>If this wasn\u2019t one of you, turn on safe mode in the hub.</i>"])); c["known"] = (c["known"] + [k])[-200:]
+        q = re.match(r"(?:Failed \S+ for (?:invalid user )?.* from|Connection (?:closed|reset) by (?:authenticating|invalid) user .*?) (\S+) port \d+", m)
+        if q:
+            ip = q[1].split()[-1]; c["tries"] = [x for x in c["tries"] if t - x[0] < 600] + [[t, ip]]
+            if sum(x[1] == ip for x in c["tries"]) >= 5: tell(card(RED, "Someone is trying to get into the server", [f"\U0001F552 {at(t)}", f"\U0001F4CD {esc(ip)}, {where(ip)}", "5 failed sign-ins in 10 minutes. Passwords don\u2019t work there, only keys."])); c["tries"] = [x for x in c["tries"] if x[1] != ip]
+        q = re.fullmatch(r"Wrong (password|PIN|login password) from (\S+), number (\d+)", m)
+        if q and int(q[3]) in (3, 5):
+            tell(card("\U0001F6E1", f"{q[3]} wrong {'System password' if q[1] == 'password' else q[1]}s", [f"\U0001F552 {at(t)}", f"\U0001F4CD {esc(q[2])}, {where(q[2])}"] + (["\U0001F512 Locked for 15 minutes"] if q[3] == "5" else [])))
+        c["cursor"] = cur; save()
+
+# ---- rain in the next three hours: between 07:00 and 21:00, once in six hours, not when it already rains ----
+def rain(now=None):
+    now = now or dt.datetime.now()
+    if not "07:00" <= now.strftime("%H:%M") < "21:00" or now.timestamp() - S.get("rain", 0) < 6 * 3600: return
+    w = N.weather()
+    if not w or w["wet"] > 0: return
+    a, b = now.strftime("%Y-%m-%dT%H:%M"), (now + dt.timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M")
+    h = next((x for x in w["hours"] if a < x[0] <= b and x[1] >= 60 and x[2] >= .3), None)
+    if h: tell(card("\U0001F327", f"Rain likely around {h[0][11:]}", [f"\u2614 {h[1]}% chance, about {h[2]:.1f} mm in an hour"])); S["rain"] = now.timestamp(); save()
+
+# ---- new movies and shows: told when nothing has changed for one round, so not while they are still being copied ----
+VIDEO = (".mkv", ".mp4", ".avi", ".m4v", ".mov", ".webm", ".ts", ".wmv")
+def tidy(n):
+    n = re.sub(r"\.(mkv|mp4|avi|m4v|mov|webm|ts|wmv)$", "", n, flags=re.I); return re.sub(r"\s+", " ", re.sub(r"[._]", " ", n)).strip()[:80]
+def library():
+    out = {}
+    for kind in ("movies", "shows"):
+        top = os.path.join(DATA, kind)
+        for n in sorted(os.listdir(top)) if os.path.isdir(top) else ():
+            p = os.path.join(top, n); files = []
+            if n.startswith("."): continue
+            for q in ([p] if os.path.isfile(p) else [os.path.join(b, f) for b, _, fs in os.walk(p) for f in fs]):
+                if q.lower().endswith(VIDEO) and not os.path.basename(q).startswith("."):
+                    try: files.append(os.path.getsize(q))
+                    except OSError: pass
+            if files: out[f"{kind}/{n}"] = [len(files), sum(files)]
+    return out
+def media():
+    if not os.path.ismount(DATA): return
+    new = library(); old = S.get("media")
+    if old is None: S["media"] = new; return save()
+    last = S.get("media_last"); S["media_last"] = new; l = []
+    if last != new: return
+    for k, (n, _) in new.items():
+        kind, name = k.split("/", 1); had = (old.get(k) or [0])[0]
+        if kind == "movies" and not had: l.append("\U0001F3AC " + esc(tidy(name)))
+        elif kind == "shows" and n > had: l.append("\U0001F4FA " + esc(tidy(name)) + (f", {n - had} new episode{'s' if n - had > 1 else ''}" if had else f", {n} episode{'s' if n > 1 else ''}"))
+    if l: tell(card("\U0001F37F", "New to watch", l[:12] + ([f"and {len(l) - 12} more"] if len(l) > 12 else [])), quiet=N.night())
+    if new != old: S["media"] = new; save()
+
+PARTS = ((power, 10), (security, 30), (devices, 60), (services, 60), (speed, 300), (space, 600), (media, 300), (rain, 1800))
+#@if DATA_DRIVE
+PARTS += ((backups, 600),)
+#@end
+def loop():
+    due = {f: 0 for f, _ in PARTS}; bad = {}
+    while True:
+        for f, every in PARTS:
+            if time.monotonic() < due[f]: continue
+            due[f] = time.monotonic() + every
+            if os.path.exists(N.SAFE) and f in (rain, media): continue
+            try: f(); bad[f] = 0
+            except Exception as e:
+                bad[f] = bad.get(f, 0) + 1; due[f] = time.monotonic() + max(every, min(300, 20 * bad[f]))
+                if bad[f] in (3, 60): print(f"{f.__name__}: still trying:", type(e).__name__, e, flush=True)
+        time.sleep(5)
+def main():
+    global S, tell
+    a = sys.argv[1:]; os.umask(0o077)
+    if a == ["run"]: S = N.load(STATE) or {}; return loop()
+    if a == ["now"]:
+        n, left = battery(); R = newest(5); print(f"Power: {'on' if rd(supply('Mains') + '/online') != '0' else 'OFF'}, battery {n}%{left}"); w = N.weather(); print("Rain, next hours:", [f"{x[0][11:]} {x[1]}%" for x in w["hours"] if x[0] > time.strftime("%Y-%m-%dT%H:%M")][:4] if w else "no weather")
+        if R: print("Camera ping lost %:", (R[-1]["ping"].get("camera") or ["none"])[0], " Drives:", R[-1].get("drives"))
+        k = N.load(STATE) or {}; print("Known sign-ins:", len((k.get("security") or {}).get("known", [])), " Movies and shows:", len(library()), " Wrong now:", list(k.get("wrong", {})) or "nothing"); return
+    print(__doc__)
+if __name__ == "__main__": main()

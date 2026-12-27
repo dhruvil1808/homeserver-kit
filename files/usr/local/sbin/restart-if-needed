@@ -1,0 +1,147 @@
+#!/usr/bin/python3 -I
+"""Restarts the server when an update needs it (restart-if-needed.timer, Sunday 05:15), and only when nothing is in the way.
+The Telegram group is told 30 minutes before, with buttons to postpone or cancel. If that message can't be sent, it doesn't restart.
+  restart-if-needed check      is a restart needed, and is anything in the way? Changes nothing
+  restart-if-needed run        what the timer does
+  restart-if-needed test       the same even if no update needs it: told now, restarts in 30 minutes
+  restart-if-needed after      after such a restart (restart-check.service): did everything come back? The result goes to the phone
+After "postpone" the group is told again 30 minutes before the new time. A kernel that did not start is not tried again. Records: /var/lib/home-restart"""
+import ast, fcntl, json, os, re, secrets, subprocess, sys, time
+E = os.environ.get; DIR = "/var/lib/home-restart"; PENDING = DIR + "/pending.json"; LAST = DIR + "/last.json"; TRIED = DIR + "/tried"; DATA = E("RESTART_DATA", "/srv/data"); BACKUP = "/opt/apps/goto/site/backup.json"
+ROUTER = json.load(open("/etc/home-map.json"))["router"]; WAIT = 10 * 60   # ends before Debian's own updates at 06:00
+LEAD = int(E("RESTART_LEAD", "1800")); PLAN = DIR + "/plan.json"; CHOICE = "/var/lib/home-notify/restart.json"   # the plan is written here, the button that was pressed by home-notify
+def run(*a, t=60, text=None):
+    try: return subprocess.run(a, capture_output=True, text=True, timeout=t, input=text)
+    except (OSError, subprocess.TimeoutExpired) as e: return subprocess.CompletedProcess(a, 1, "", str(e))
+def load(p):
+    try: return json.load(open(p))
+    except (OSError, ValueError): return {}
+def save(p, d):
+    os.makedirs(DIR, exist_ok=True)
+    with open(p + ".new", "w") as f: json.dump(d, f); f.flush(); os.fsync(f.fileno())
+    os.replace(p + ".new", p)
+def tell(title, text):
+    r = run("/usr/local/sbin/home-notify", "send", title, text=text); print(title + ": " + text + ("" if r.returncode == 0 else "  (not sent to the phone)"), flush=True); return r.returncode == 0
+def answers(ip): return run("ping", "-q", "-c3", "-W2", ip).returncode == 0
+def boot_id(): return open("/proc/sys/kernel/random/boot_id").read().strip()
+def newest():
+    v = run("linux-version", "list").stdout.split(); v = run("linux-version", "sort", *v).stdout.split() if v else []
+    return v[-1] if v else os.uname().release
+def needed():
+    """(why or None, the kernel that should run afterwards)"""
+    k, now = newest(), os.uname().release
+    if k != now: return f"a new system core ({k})", k
+    if os.path.exists("/run/reboot-required"): return "an update that asks for it", now
+    return None, now
+def locked(p, whole):
+    if not os.path.exists(p): return False
+    with open(p, "r+") as f:
+        try: (fcntl.flock if whole else fcntl.lockf)(f, fcntl.LOCK_EX | fcntl.LOCK_NB); return False
+        except OSError: return True
+def busy():
+    """Things that end by themselves, so worth waiting for"""
+    b = [n for n in ("backup-system", "update-apps", "renew-goto-cert", "apt-daily", "apt-daily-upgrade") if run("systemctl", "is-active", n).stdout.strip() in ("active", "activating")]
+    if locked("/run/backup-system.lock", True): b.append("a backup")
+    if locked("/run/update-apps.lock", True): b.append("an app update")
+    if locked("/var/lib/dpkg/lock-frontend", False) or locked("/var/lib/dpkg/lock", False): b.append("a package installation")
+    return sorted(set(b))
+def blocked(k):
+    """Reasons not to restart at all today"""
+    b = []; s = load(BACKUP)
+    if os.path.exists("/run/homesafe"): b.append("safe mode is on")
+#@if DATA_DRIVE
+    if not os.path.ismount(DATA): b.append("the data drive is not available")
+    if not s.get("ok") or time.time() - s.get("time", 0) > 30 * 3600: b.append("there is no fresh backup")
+#@end
+    if run("dpkg", "--audit").stdout.strip(): b.append("an update is only half installed")
+    if k != os.uname().release:
+        try: g = open("/boot/grub/grub.cfg").read()
+        except OSError: g = ""
+        i = f"/boot/initrd.img-{k}"
+        if not os.path.exists(i) or os.path.getsize(i) < 1e6 or f"vmlinuz-{k}" not in g or not os.path.isdir(f"/lib/modules/{k}"): b.append("the new system core is not completely installed")
+        if os.path.exists(TRIED) and open(TRIED).read().strip() == k: b.append(f"{k} was tried before and did not start")
+    if not answers(ROUTER): b.append("the home network is not working")
+    return b
+def chosen(plan):
+    """The button someone pressed for this plan, once"""
+    c = load(CHOICE)
+    if c.get("plan") != plan["id"] or c.get("do") not in ("cancel", "later"): return None
+    os.unlink(CHOICE); return c
+def ask(why):
+    """Tells the group and waits. True: go ahead. False: cancelled, or nobody could be told"""
+    at = time.time() + LEAD
+    while True:
+        for i in range(10):
+            plan = {"id": secrets.token_hex(4), "at": int(max(at, time.time() + LEAD)), "why": why}; save(PLAN, plan)
+            if run("/usr/local/sbin/home-notify", "restart", plan["id"]).returncode == 0: break
+            time.sleep(min(60, LEAD / 10))
+        else:
+            os.unlink(PLAN); t = f"Not restarted, although there is {why}: the group could not be told first."; save(LAST, {"time": int(time.time()), "ok": False, "text": t}); print(t, flush=True); return False
+        at = plan["at"]; print("Told the group. Restart at " + time.strftime("%a %H:%M", time.localtime(at)), flush=True); told = True
+        while True:
+            c = chosen(plan)
+            if not c and time.time() >= at:
+                os.unlink(PLAN); c = chosen(plan)   # a button pressed at the very last moment still counts
+                if not c: return True
+            if c and c["do"] == "cancel":
+                if os.path.exists(PLAN): os.unlink(PLAN)
+                t = f"A restart for {why} was cancelled by {c['by']}. It is offered again next Sunday."; save(LAST, {"time": int(time.time()), "ok": True, "text": t}); print(t, flush=True); return False
+            if c: at = c["at"]; told = False; plan["at"] = at; save(PLAN, plan); print(f"Postponed by {c['by']} to " + time.strftime("%a %H:%M", time.localtime(at)), flush=True)
+            if not told and time.time() >= at - LEAD: break   # tell them again
+            time.sleep(2)
+def go(force=False, wait=WAIT):
+    why, k = needed()
+    if force: why = why or "a test"
+    if not why: return print("No restart needed")
+    b = blocked(k)
+    if not b:
+        if not ask(why): return
+        w2, k = needed(); why = w2 or why; b = blocked(k)   # half an hour or more has passed, so look again
+    end = time.monotonic() + wait
+    while not b and (w := busy()):
+        if time.monotonic() >= end: b = ["still busy with " + ", ".join(w)]; break
+        time.sleep(30)
+    if b:
+        t = "Not restarted, although there is " + why + ": " + "; ".join(b) + "."
+        save(LAST, {"time": int(time.time()), "ok": False, "text": t}); tell("Restart postponed", t); return
+    if k != os.uname().release:
+        os.makedirs(DIR, exist_ok=True)
+        with open(TRIED, "w") as f: f.write(k)   # removed once it has started
+    save(PENDING, {"time": int(time.time()), "why": why, "kernel": k, "boot": boot_id()}); os.sync()
+    print("Restarting for " + why, flush=True)
+    r = run("systemctl", "reboot")
+    if r.returncode: os.unlink(PENDING); tell("Restart failed", r.stderr.strip()[-200:] or "The server refused to restart"); sys.exit(1)
+def problems(p):
+    b = []
+    if os.uname().release != p["kernel"]: b.append(f"it started {os.uname().release} instead of {p['kernel']}")
+#@if DATA_DRIVE
+    if not os.path.ismount(DATA): b.append("the data drive did not come back")
+#@end
+    m = re.search(r"(?m)^faults: (\[.*\])$", run("/usr/local/sbin/home-diag", "once", t=120).stdout)
+    if not m: return b + ["the full check could not run"]
+    return b + [f for f in ast.literal_eval(m[1]) if not f.endswith((" slow", "losing packets"))]
+def after():
+    p = load(PENDING)
+    if not p: return
+    if p["boot"] == boot_id(): return print("Not restarted yet")
+    end = time.monotonic() + 600
+    while (b := problems(p)) and time.monotonic() < end: time.sleep(20)
+    if os.uname().release == p["kernel"] and os.path.exists(TRIED): os.unlink(TRIED)
+    at = time.strftime("%a %d %b, %H:%M", time.localtime(p["time"])); t = f"Restarted {at} for {p['why']}. " + ("Not right 10 minutes later: " + "; ".join(b) + "." if b else "Everything came back.")
+    save(LAST, {"time": int(time.time()), "ok": not b, "text": t}); os.unlink(PENDING)
+    for _ in range(6):
+        if tell("Server restarted, please look" if b else "Server restarted", t): break
+        time.sleep(60)
+def main():
+    a = sys.argv[1:]
+    if a not in (["check"], ["run"], ["test"], ["force"], ["after"]): return print(__doc__)
+    if os.geteuid(): sys.exit("Run it with sudo")
+    os.umask(0o077)
+    if a == ["after"]: return after()
+    if a == ["check"]:
+        why, k = needed(); b = blocked(k) + ["busy with " + x for x in busy()]
+        return print(f"Restart needed: {'yes, ' + why if why else 'no'}\nIn the way: {'; '.join(b) or 'nothing'}")
+    if a == ["test"]:   # on its own, so closing the terminal doesn't stop it
+        r = run("systemd-run", "--collect", "--unit=restart-test", "/usr/local/sbin/restart-if-needed", "force"); return print("Started. The Telegram group is told now; the restart is 30 minutes later." if r.returncode == 0 else r.stderr.strip())
+    go(a == ["force"])
+if __name__ == "__main__": main()

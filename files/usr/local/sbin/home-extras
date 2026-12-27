@@ -133,42 +133,157 @@ def cities(q):
     return [{"name": x["name"], "area": ", ".join(v for v in (x.get("admin1"), x.get("country")) if v), "lat": round(x["latitude"], 2), "lon": round(x["longitude"], 2)} for x in r]
 
 # ---- family board ----
-board = load("board.json", [])
-def when(b, today):
-    """Next date this item matters, or None for a note."""
-    if b["type"] == "note": return None
-    if b["type"] == "reminder": return datetime.date.fromisoformat(b["date"])
-    m, d = int(b["date"][5:7]), int(b["date"][8:10])
+# An item: id, rev (goes up with each change), type, text, made; more (details), who (for whom, not on birthdays); pin (notes); todo and list (notes to tick off; list is [{t: text, d: done}]);
+# date, time, repeat and start (reminders; start is the day a repeat counts from); date (of birth), noyear, repeat and due (birthdays; due is the day it is about); done (when a reminder or to-do was ticked off)
+# When the day of a repeating item is over, the next one is added as a new item. The old one stays, marked past, for 30 days.
+board = load("board.json", []); KEEP_DONE = 30 * 86400; undos = {}
+def birthday(date, today):
+    """The first time this birthday comes, today or later"""
+    m, d = int(date[5:7]), int(date[8:10])
     for y in (today.year, today.year + 1):
         try: x = datetime.date(y, m, d)
         except ValueError: x = datetime.date(y, 2, 28)   # born on 29 February
         if x >= today: return x
+def when(b):
+    """The date this item is about, or None for a note."""
+    return None if b["type"] == "note" else datetime.date.fromisoformat(b["due"] if b["type"] == "birthday" else b["date"])
+def following(b, today):
+    """The next date of a repeating reminder: later than its own date and than the given day"""
+    s = datetime.date.fromisoformat(b.get("start") or b["date"]); after = max(datetime.date.fromisoformat(b["date"]), today); r = b["repeat"]
+    if r in ("day", "week"):
+        n = 1 if r == "day" else 7; return s + datetime.timedelta(n * ((after - s).days // n + 1))
+    k = max(0, (after.year - s.year) * 12 + after.month - s.month); step = 12 if r == "year" else 1; k -= k % step
+    while True:
+        y, m = divmod(s.year * 12 + s.month - 1 + k, 12); m += 1; last = (datetime.date(y + m // 12, m % 12 + 1, 1) - datetime.timedelta(1)).day
+        x = datetime.date(y, m, min(s.day, last))   # the 31st becomes the last day of a shorter month
+        if x > after: return x
+        k += step
+def fresh(b, today):
+    """False when an item has been done or gone by for so long that it leaves the board. One that still repeats never does."""
+    if b.get("repeat"): return True
+    if "done" in b: return time.time() - b["done"] < KEEP_DONE
+    return not b.get("past") or (today - when(b)).days <= 30
+def roll():
+    """Adds the next one of everything that repeats and has gone by"""
+    global board
+    with lock:
+        today = datetime.date.today(); yesterday = today - datetime.timedelta(1); l = []
+        for b in board:
+            if b["type"] == "birthday" and "due" not in b: b = {**b, "repeat": "year", "due": birthday(b["date"], today).isoformat()}   # saved before birthdays had these
+            if b.get("repeat") and when(b) < today:
+                n = {k: v for k, v in b.items() if k not in ("done", "rev")}; n.update(id=secrets.token_hex(6), rev=1)
+                if b["type"] == "birthday": n["due"] = birthday(b["date"], today).isoformat()
+                else: n["date"] = following(b, yesterday).isoformat()
+                b = {k: v for k, v in b.items() if k not in ("repeat", "start")}; b.update(past=True, rev=b.get("rev", 0) + 1); l.append(n)
+            l.append(b)
+        l = [b for b in l if fresh(b, today)]
+        if l != board:
+            try: save("board.json", l)
+            except OSError as e: print("board:", type(e).__name__, flush=True)
+            board = l
+def view(b, now):
+    w = when(b); days = None if w is None else (w - now.date()).days; o = {**b, "next": w and w.isoformat(), "days": days}
+    if b["type"] == "reminder" and "done" not in b: o["late"] = days < 0 or days == 0 and bool(b.get("time")) and b["time"] < now.strftime("%H:%M")
+    if b["type"] == "birthday" and not b.get("noyear"):
+        n = w.year - int(b["date"][:4])
+        if n > 0: o["turns"] = n
+    return o
 def board_out():
-    today = datetime.date.today(); out = []
-    for b in list(board):
-        w = when(b, today); out.append({**b, "next": w and w.isoformat(), "days": None if w is None else (w - today).days})
-    dated = sorted((b for b in out if b["days"] is not None), key=lambda b: (b["days"], b.get("time") or ""))
-    return dated + sorted((b for b in out if b["days"] is None), key=lambda b: -b["made"])
+    roll(); now = datetime.datetime.now(); out = [view(b, now) for b in list(board) if "done" not in b]
+    dated = sorted((b for b in out if b["days"] is not None), key=lambda b: (b["days"], b.get("time") or "")); gone = [b for b in dated if b["days"] < 0]
+    return dated[len(gone):] + sorted((b for b in out if b["days"] is None), key=lambda b: (not b.get("pin"), -b["made"])) + gone[::-1]
+def done_out():
+    now = datetime.datetime.now(); return sorted((view(b, now) for b in list(board) if "done" in b), key=lambda b: -b["done"])
+def board_all(**more): return {"items": board_out(), "done": done_out(), **more}
 def next_up():
-    items = board_out(); soon = [b for b in items if b["days"] is not None and b["days"] <= 30]
+    items = [b for b in board_out() if not b.get("past") and not (b["type"] == "birthday" and b["days"] < 0)]; soon = [b for b in items if b["days"] is not None and b["days"] <= 30]
     notes = [b for b in items if b["days"] is None]
     return {"item": (soon or notes or [None])[0], "count": len(items)}
-def add(d):
-    kind, text, date, at = d.get("type"), d.get("text"), d.get("date"), d.get("time") or None
-    if kind not in ("note", "reminder", "birthday") or not isinstance(text, str): return "Bad request"
-    text = " ".join("".join(c for c in text if c.isprintable() or c.isspace()).split())
-    if not text: return "Write something first"
-    if len(text) > 70: return "Keep it under 70 characters"
-    b = {"id": secrets.token_hex(6), "type": kind, "text": text, "made": int(time.time())}
-    if kind != "note":
-        try: b["date"] = datetime.date.fromisoformat(date).isoformat()
-        except (TypeError, ValueError): return "Choose a date"
-        if kind == "reminder" and at:
-            if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(at)): return "Choose a valid time"
-            b["time"] = at
+def line(v, most, what):
+    v = " ".join("".join(c for c in v if c.isprintable() or c.isspace()).split()) if isinstance(v, str) else ""
+    if len(v) > most: raise ValueError(f"Keep {what} under {most} characters")
+    return v
+def read_item(d):
+    """The fields a person filled in, checked. Raises ValueError with words for them."""
+    kind = d.get("type")
+    if kind not in ("note", "reminder", "birthday"): raise ValueError("Bad request")
+    b = {"type": kind, "text": line(d.get("text"), 70, "it")}; more = line(d.get("more"), 300, "the details"); who = line(d.get("who"), 20, "the name")
+    if not b["text"]: raise ValueError("Write a name first" if kind == "birthday" else "Write something first")
+    if more: b["more"] = more
+    if who and kind != "birthday": b["who"] = who
+    if kind == "note":
+        if d.get("pin") is True: b["pin"] = True
+        if d.get("todo") is True:
+            b["todo"] = True; l = d.get("list") or []
+            if not isinstance(l, list) or not all(isinstance(x, dict) for x in l): raise ValueError("Bad request")
+            l = [{"t": line(x.get("t"), 50, "each thing on the list"), "d": x.get("d") is True} for x in l]; l = [x for x in l if x["t"]]
+            if len(l) > 30: raise ValueError("Keep the list to 30 things")
+            if l: b["list"] = l
+        return b
+    try: day = datetime.date.fromisoformat(d.get("date"))
+    except (TypeError, ValueError): raise ValueError("Choose a date")
+    if not 1900 <= day.year <= 2100: raise ValueError("Check the year")
+    b["date"] = day.isoformat()
+    if kind == "birthday":
+        if d.get("noyear") is True: b["noyear"] = True
+        elif day > datetime.date.today(): raise ValueError("That birth date is in the future. Turn on \u201cYear unknown\u201d if you don\u2019t know the year.")
+        if d.get("repeat"): b["repeat"] = "year"
+        b["due"] = birthday(b["date"], datetime.date.today()).isoformat(); return b
+    if d.get("time"):
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(d["time"])): raise ValueError("Choose a valid time")
+        b["time"] = d["time"]
+    if d.get("repeat"):
+        if d["repeat"] not in ("day", "week", "month", "year"): raise ValueError("Bad request")
+        b["repeat"] = d["repeat"]; b["start"] = b["date"]
+    return b
+def put(i, new):
+    """Replaces, adds (nothing had this id) or removes (new is None) one item, and remembers how to undo it. The lock is held."""
+    global board; today = datetime.date.today()
+    old = next((b for b in board if b["id"] == i), None)
+    if new: new = {**new, "id": i, "rev": (old or new).get("rev", 0) + 1}
+    l = [new if b["id"] == i else b for b in board] if old else board + [new]
+    l = [b for b in l if b and (b["id"] == i or fresh(b, today))]
+    save("board.json", l); board = l; t = secrets.token_hex(8); undos[t] = (i, old, new)
+    while len(undos) > 40: del undos[next(iter(undos))]
+    return t
+def board_do(what, d):
+    """add, edit, delete, done, tick, undo. Returns (status, answer)."""
     with lock:
-        if len(board) >= 200: return "The board is full. Delete something first."
-        save("board.json", board + [b]); board.append(b)
+        roll()
+        if what == "undo":
+            i, old, new = undos.pop(str(d.get("undo")), (None, None, None))
+            if not i: return 409, {"error": "It\u2019s too late to undo that"}
+            if next((b for b in board if b["id"] == i), None) != new: return 409, {"error": "Someone changed it since, so it can\u2019t be undone"}
+            put(i, old); undos.popitem(); return 200, board_all()
+        if what == "add":
+            try: b = read_item(d)
+            except ValueError as e: return 400, {"error": str(e)}
+            if sum("done" not in b and not b.get("past") for b in board) >= 200: return 400, {"error": "The board is full. Delete something first."}
+            i = secrets.token_hex(6); return 200, board_all(undo=put(i, {**b, "made": int(time.time())}), id=i)
+        b = next((b for b in board if b["id"] == d.get("id")), None)
+        if not b: return 404, {"error": "It isn\u2019t on the board any more", "gone": True}
+        if what == "delete": return 200, board_all(undo=put(b["id"], None))
+        if what == "tick":   # one thing on the list; found by place and text, so two people can tick at the same time
+            l, n = b.get("list") or [], d.get("n")
+            if type(n) is not int or not 0 <= n < len(l) or l[n]["t"] != d.get("t") or not isinstance(d.get("on"), bool): return 409, {"error": "The list has changed. Close it and open it again."}
+            return 200, board_all(undo=put(b["id"], {**b, "list": [{**x, "d": d["on"]} if k == n else x for k, x in enumerate(l)]}), id=b["id"])
+        if d.get("rev") != b.get("rev", 0): return 409, {"error": "Someone else changed this just now. Close it and open it again."}
+        if what == "edit":
+            try: n = read_item(d)
+            except ValueError as e: return 400, {"error": str(e)}
+            n["made"] = b["made"]
+            if n.get("repeat") and all(n.get(k) == b.get(k) for k in ("repeat", "date")) and b.get("start"): n["start"] = b["start"]
+            if n["type"] == "reminder" and "done" in b and n["date"] == b["date"]: n["done"] = b["done"]   # a new date makes it active again
+            if n["type"] == b["type"] == "birthday" and (n["date"] == b["date"] or b.get("past")): n["due"] = b["due"]
+            if b.get("past") and n["type"] == b["type"] and (n["type"] == "birthday" or n["date"] == b["date"]):   # its next one is already on the board
+                n["past"] = True; n.pop("repeat", None); n.pop("start", None)
+            if n.get("todo") and b.get("todo") and "done" in b: n["done"] = b["done"]
+            return 200, board_all(undo=put(b["id"], n), id=b["id"])
+        if what == "done" and (b["type"] == "reminder" or b.get("todo")) and isinstance(d.get("on"), bool):
+            n = dict(b); n.pop("done", None)
+            if d["on"]: n["done"] = int(time.time())
+            return 200, board_all(undo=put(b["id"], n))
+    return 400, {"error": "Bad request"}
 
 # ---- System password for the photo page: checked, with its lockout after wrong guesses, by home-system ----
 sessions = {}
@@ -207,7 +322,7 @@ class H(http.server.BaseHTTPRequestHandler):
         u = urllib.parse.urlsplit(self.path); p = u.path
         if p == "/health": return self.out(200, {"ok": True})
         if p == "/home": return self.out(200, {"weather": weather_out(), "board": next_up()})
-        if p == "/board": return self.out(200, {"items": board_out()})
+        if p == "/board": return self.out(200, board_all())
         if p == "/layout": return self.out(200, {"items": load("layout.json", None)})
         if p == "/forecast":
             q = urllib.parse.parse_qs(u.query); home = wx.get("place")
@@ -236,7 +351,7 @@ class H(http.server.BaseHTTPRequestHandler):
         self.out(404, {"error": "Not found"})
     do_HEAD = do_GET
     def do_POST(self):
-        global now_wx, board
+        global now_wx
         # Only our own pages can send this: other sites can't set this header or use our host name.
         if self.headers.get("X-Home") != "1" or self.headers.get("Host", "").split(":")[0].lower() not in HOSTS: return self.out(403, {"error": "Not allowed"})
         try:
@@ -245,11 +360,7 @@ class H(http.server.BaseHTTPRequestHandler):
             d = json.loads(self.rfile.read(n)) if n else {}
             if not isinstance(d, dict): raise ValueError
         except ValueError: return self.out(400, {"error": "Bad request"})
-        if self.path == "/board/add":
-            err = add(d); return self.out(400, {"error": err}) if err else self.out(200, {"items": board_out()})
-        if self.path == "/board/delete":
-            with lock: left = [b for b in board if b["id"] != d.get("id")]; save("board.json", left); board = left
-            return self.out(200, {"items": board_out()})
+        if self.path.startswith("/board/"): return self.out(*board_do(self.path[7:], d))
         if self.path == "/layout":
             if not layout_ok(d.get("items")): return self.out(400, {"error": "Bad request"})
             with lock: save("layout.json", d["items"])
@@ -277,7 +388,7 @@ class H(http.server.BaseHTTPRequestHandler):
             if not isinstance(d.get("ids"), list) or not isinstance(d.get("on"), bool): return self.out(400, {"error": "Bad request"})
             pick(d["ids"], d["on"]); return self.out(200, {"count": len(chosen)})
         self.out(404, {"error": "Not found"})
-class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
+class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True; request_queue_size = 64   # the usual 5 turned visitors away when several pages asked at once
 for x in (THUMBS, BIGS): os.makedirs(x, exist_ok=True)
 if os.path.exists(SOCK): os.unlink(SOCK)
 for f in (worker, prepare, weather): threading.Thread(target=f, daemon=True).start()

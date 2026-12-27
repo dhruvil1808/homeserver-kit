@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly health message to the phone
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/home-notify health send
+Nice=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes

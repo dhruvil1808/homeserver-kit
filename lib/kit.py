@@ -45,6 +45,8 @@ ASK = [
  ("CAMERA_USER", "The camera's username", lambda: "homeserver", lambda v: re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", v), "CAMERA"),
  ("CAMERA_PORT", "The camera's RTSP port", lambda: "554", lambda v: 0 < int(v) < 65536, "CAMERA"),
  ("CAMERA_PATH", "The camera's RTSP path (this default suits Hikvision)", lambda: "/Streaming/Channels/102", lambda v: re.fullmatch(r"/[A-Za-z0-9/_.?=&-]*", v), "CAMERA"),
+ ("SPEED", "Test the internet speed every 6 hours, about 95 GB a month at 300 Mbps? It uses Ookla's Speedtest program, free for personal use: yes means you accept its terms at speedtest.net/about/eula and /privacy (yes/no)", lambda: "no", yes, None),
+ ("TELEGRAM", "Send reminders and alerts to a Telegram group? Needs a free bot of your own (yes/no)", lambda: "no", yes, None),
  ("VPN", "Offer a second exit node through a WireGuard VPN such as Proton? (yes/no)", lambda: "no", yes, None),
  ("DISPLAY_ON", "Show the home page on this computer's own screen? (yes/no)", lambda: "yes" if glob.glob("/sys/class/drm/card*-eDP-*") else "no", yes, None),
  ("FAILOVER", "Use the cable first and Wi-Fi as backup? Needs both set up (yes/no)", lambda: "no", yes, None),
@@ -55,6 +57,8 @@ def load():
     for l in read(FILE).splitlines():
         m = re.fullmatch(r'([A-Z0-9_]+)="([^"]*)"', l)
         if m: d[m[1]] = m[2]
+    if d:   # settings from an earlier version don't have the newer questions: off until setup.sh is run again
+        for k in ASK: d.setdefault(k[0], "")
     return d
 have = load()
 def good(check, v):
@@ -129,7 +133,8 @@ def value(k):
     if k == "SCREEN_UID": return uid("homescreen")
     if k == "SOUND_CARD":
         ids = re.findall(r"(?m)^\s*\d+ \[(\w+)", read("/proc/asound/cards")); return next((i for i in ids if "HDMI" not in i.upper()), ids[0] if ids else "none")
-    if k == "OFF_TILES": return json.dumps([t for t, f in (("cameras", "CAMERA"), ("vpn", "VPN"), ("storage", "DATA_DRIVE"), ("screen", "DISPLAY_ON")) if s[f] != "yes"])
+    if k == "NET_PAGE": return "/speedtest" if s["SPEED"] == "yes" else "/uptime"
+    if k == "OFF_TILES": return json.dumps([t for t, f in (("cameras", "CAMERA"), ("vpn", "VPN"), ("storage", "DATA_DRIVE"), ("screen", "DISPLAY_ON"), ("speed", "SPEED")) if s[f] != "yes"])
     return s[k]
 def fill(t, where):
     keep, res = [True], []

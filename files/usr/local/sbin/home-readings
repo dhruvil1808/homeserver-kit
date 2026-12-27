@@ -28,14 +28,11 @@ try:
     json.dump(st, open(STATE, "w")); r["blocked"] = st["blocked"]; r["lookups"] = st["all"]; r["hours"] = st["hours"]
 except OSError: pass
 try:
-    db = glob.glob("/opt/apps/speedtest/config/**/*.sqlite", recursive=True)[0]
-    rows = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=3).execute("select download,upload from results where status='completed' order by id desc limit 12").fetchall()
-    if rows: r["down"], r["up"] = (round(v * 8 / 1e6) for v in rows[0]); r["down_hist"] = [round(x[0] * 8 / 1e6) for x in reversed(rows)]
+    q = json.load(open("/opt/apps/goto/site/speed.json")); r["down"], r["up"], r["down_hist"] = q["down"], q["up"], q["hist"]   # from home-speed
 except Exception: pass
 try:
-    q = "select (select status from heartbeat h where h.monitor_id=m.id order by id desc limit 1), name, (select ping from heartbeat h where h.monitor_id=m.id order by id desc limit 1) from monitor m where active=1 order by m.id"
-    got = [x for x in sqlite3.connect("file:/opt/apps/uptime-kuma/data/kuma.db?mode=ro", uri=True, timeout=3).execute(q)]
-    ups = [x[0] for x in got]; r["monitors"] = [[x[1], x[0] == 1, None if x[2] is None else round(x[2])] for x in got]; r["checks"] = len(ups); r["checks_up"] = ups.count(1)
+    u = json.load(open("/opt/apps/goto/site/uptime.json")); got = [x for x in u["things"] if x["up"] is not None] if time.time() - u["seen"] < 600 else []   # from home-uptime
+    if got: r["monitors"] = [[x["name"], x["up"], None if x["now"] is None else round(x["now"])] for x in got]; r["checks"] = len(got); r["checks_up"] = sum(x["up"] for x in got)
 except Exception: pass
 try:
     t = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, timeout=10).stdout)
@@ -60,6 +57,31 @@ try:
     for line in open("/proc/meminfo"):
         k, v = line.split(":", 1); mi[k] = int(v.split()[0])
     r["ram_total"] = round(mi["MemTotal"] / 1e6, 1); r["ram_used"] = round((mi["MemTotal"] - mi["MemAvailable"]) / 1e6, 1)
+except Exception: pass
+# The last 24 hours from home-diag's log, as 48 half hours (oldest first, null: no record), and what the drives said about themselves.
+try:
+    end = r["time"]; heat = [[] for _ in range(48)]; wait = [[] for _ in range(48)]; out = 0; seen = 0; drives = {}
+    for p in sorted(glob.glob("/var/log/home-diag/*.jsonl"))[-3:]:
+        for line in open(p):
+            try: d = json.loads(line); age = end - d["t"]
+            except (ValueError, KeyError, TypeError): continue
+            for k, x in (d.get("smart") or {}).items() if d["t"] >= end - r.get("uptime", 0) else ():   # sda and sdb can swap at a restart
+                if x.get("ok") is not None: drives[k] = bool(x["ok"] and not x.get("pending") and not x.get("uncorrectable"))
+            if not 0 <= age < 86400: continue
+            i = 47 - age // 1800; seen += 1
+            if d.get("temp") is not None: heat[i].append(d["temp"])
+            q = (d.get("ping") or {}).get("internet")
+            if d.get("safe") or not q: continue
+            if q[0] >= 50: out += 1
+            elif q[1] is not None: wait[i].append(q[1])
+    if seen:
+        r["temp_day"] = [round(sum(x) / len(x)) if x else None for x in heat]
+        r["ping_day"] = [round(sum(x) / len(x), 1) if x else None for x in wait]; r["net_out"] = out   # minutes, as there is one record a minute
+    for name, at in (("sys_ok", "/"), ("data_ok", "/srv/data")):
+        src = subprocess.run(["findmnt", "-no", "SOURCE", at], capture_output=True, text=True, timeout=5).stdout.strip()
+        for l in subprocess.run(["lsblk", "-lsno", "NAME,TYPE", src], capture_output=True, text=True, timeout=5).stdout.splitlines() if src else []:
+            n, kind = l.split()
+            if kind == "disk" and n in drives: r[name] = drives[n]
 except Exception: pass
 tmp = OUT + ".tmp"
 with open(tmp, "w") as f: json.dump(r, f)

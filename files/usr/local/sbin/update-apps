@@ -13,8 +13,8 @@ def http(url, want=200):
 def tailnet():
     return '"BackendState": "Running"' in run("docker", "exec", "proton-tailscale", "tailscale", "status", "--json").stdout
 G = "http://127.0.0.1"
-APPS = {"uptime-kuma": lambda: http(G + "/up/kuma"), "speedtest": lambda: http(G + "/up/speed"), "jellyfin": lambda: http(G + "/up/movies"),
-        "go2rtc": lambda: http(G + ":1984/", 401), "goto": lambda: http(G + "/home") and http(G + "/up/kuma"), "proton": lambda: http(G + "/up/vpn") and tailnet()}
+APPS = {"jellyfin": lambda: http(G + "/up/movies"),
+        "go2rtc": lambda: http(G + ":1984/", 401), "goto": lambda: http(G + "/home") and http(G + "/up/ads"), "proton": lambda: http(G + "/up/vpn") and tailnet()}
 def run(*a, t=1200, **k):
     try: return subprocess.run(a, capture_output=True, text=True, timeout=t, **k)
     except subprocess.TimeoutExpired: return subprocess.CompletedProcess(a, 1, "", "timed out")

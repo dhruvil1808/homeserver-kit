@@ -1,0 +1,9 @@
+[Unit]
+Description=After a planned restart, check that everything came back
+After=docker.service home-net.service home-extras.service srv-data.mount
+ConditionPathExists=/var/lib/home-restart/pending.json
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/restart-if-needed after
+[Install]
+WantedBy=multi-user.target

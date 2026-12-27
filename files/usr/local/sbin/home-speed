@@ -1,0 +1,179 @@
+#!/usr/bin/python3 -I
+"""Internet speed tests for the hub's Speed test page. Runs one at the times chosen in the gear, or when asked with the System password.
+The test itself is Ookla's program in a service of its own with no rights here (home-speed-test.service); this one has no network and only reads what it wrote.
+Listens on a private socket that only the goto (Caddy) container can reach. History: /var/lib/home-speed/results.db, 400 days. Newest numbers for the home page and the alerts: site/speed.json
+By hand: sudo home-speed import FILE   takes over the results of Speedtest Tracker, which this kit used before"""
+import datetime as dt, http.client, http.server, json, os, socket, socketserver, sqlite3, statistics, subprocess, sys, threading, time, urllib.parse
+E = os.environ.get
+SOCK = E("SPEED_SOCK", "/run/home-speed/api.sock"); SYSTEM = E("SPEED_SYSTEM", "/run/home-system/api.sock"); DB = E("SPEED_DB", "/var/lib/home-speed/results.db"); OUT = E("SPEED_OUT", "/run/home-speed-test/out.jsonl"); NEWEST = E("SPEED_NEWEST", "/opt/apps/goto/site/speed.json")
+TIMES = E("SPEED_TIMES", "/var/lib/home-system/times.json"); SAFE = E("SPEED_SAFE", "/run/homesafe"); START = E("SPEED_START", "systemctl start home-speed-test.service").split(); MINUTE = int(E("SPEED_MINUTE", 17)); AGAIN = int(E("SPEED_AGAIN", 180))
+EVERY = (1800, 3600, 10800, 21600, 43200, 86400); KEEP = 400 * 86400; SLOW = .6; COLS = ("t", "down", "up", "ping", "jit", "loss", "at", "via", "err", "jd", "dq", "dl", "dh", "ju", "uq", "ul", "uh")   # jd: jitter while downloading; dq, dl, dh: ping while downloading (typical, lowest, highest); u: the same while uploading
+NUM = ("down", "up", "ping", "jit", "jd", "dq", "dl", "dh", "ju", "uq", "ul", "uh")
+HOSTS = {"goto", "@@TS_HOST@@", "goto.internal", "@@LAN_IP@@", "@@NAME@@", "@@TS_IP@@"}
+
+# ---- history ----
+def db():
+    c = sqlite3.connect(DB, timeout=10); c.execute("create table if not exists tests(t integer primary key,down real,up real,ping real,jit real,loss real,at text,via text,err text,jd real,dq real,dl real,dh real,ju real,uq real,ul real,uh real)"); return c
+def upgrade():
+    """Adds what a history from an earlier version doesn't have yet"""
+    c = db(); have = [r[1] for r in c.execute("pragma table_info(tests)")]
+    for k in COLS:
+        if k not in have: c.execute(f"alter table tests add column {k} real")
+    c.commit(); c.close()
+def rows(where="1", args=(), tail="order by t"):
+    c = db()
+    try: return [{k: v for k, v in zip(COLS, r) if v is not None} for r in c.execute(f"select {','.join(COLS)} from tests where {where} {tail}", args)]
+    finally: c.close()
+def add(r):
+    c = db()
+    with c: c.execute(f"insert or ignore into tests({','.join(COLS)}) values({','.join('?' * len(COLS))})", [r.get(k) for k in COLS]); c.execute("delete from tests where t<?", (time.time() - KEEP,))
+    c.close()
+def middle(l, k):
+    v = [x[k] for x in l if k in x]; return round(statistics.median(v), 2) if v else None
+def usual(now):
+    """The middle of the last 30 days: what counts as normal here. None until there are a few tests"""
+    l = rows("err is null and t>?", (now - 30 * 86400,)); return {k: middle(l, k) for k in ("down", "up")} if len(l) >= 5 else None
+def newest():
+    """For the home page and the alerts. slow: how many tests in a row were far below normal, up to the newest"""
+    now = time.time(); l = rows("err is null", (), "order by t desc limit 60"); u = usual(now)
+    if not l: return
+    slow = {"n": 0}
+    for k in ("down", "up"):
+        n = 0
+        while u and n < len(l) and l[n][k] < u[k] * SLOW: n += 1
+        if n > slow["n"]: slow = {"n": n, "what": k, "since": l[n - 1]["t"]}
+    d = {"time": l[0]["t"], "down": round(l[0]["down"]), "up": round(l[0]["up"]), "hist": [round(x["down"]) for x in reversed(l[:12])], "usual": u, "slow": slow, "via": l[0].get("via")}
+    with open(NEWEST + ".new", "w") as f: json.dump(d, f)
+    os.chmod(NEWEST + ".new", 0o644); os.replace(NEWEST + ".new", NEWEST)
+
+# ---- one test ----
+busy = threading.Lock(); began = [0]
+def lines():
+    try: raw = open(OUT, errors="replace").read(4 << 20)
+    except OSError: return []
+    o = []
+    for l in raw.splitlines():
+        try: x = json.loads(l)
+        except ValueError: continue   # the last line may be half written
+        if isinstance(x, dict): o.append(x)
+    return o
+mb = lambda x: round(x["bandwidth"] * 8 / 1e6, 1)
+def load(x):
+    """Ping and jitter while the line is busy"""
+    o = {}
+    for k, w in (("d", "download"), ("u", "upload")):
+        l = (x.get(w) or {}).get("latency") or {}
+        o.update({k + a: round(l[b], 2) for a, b in (("q", "iqm"), ("l", "low"), ("h", "high")) if isinstance(l.get(b), (int, float))}); o.update({"j" + k: round(l["jitter"], 2)} if isinstance(l.get("jitter"), (int, float)) else {})
+    return o
+def result(L):
+    """The finished test, or why there is none"""
+    x = next((x for x in reversed(L) if x.get("type") == "result"), None)
+    try:
+        name = (x.get("interface") or {}).get("name", ""); loss = x.get("packetLoss")
+        return {"down": mb(x["download"]), "up": mb(x["upload"]), "ping": round(x["ping"]["latency"], 1), "jit": round(x["ping"].get("jitter", 0), 2), "loss": None if loss is None else round(loss, 2), "at": str((x.get("server") or {}).get("location", ""))[:40], "via": "wifi" if name.startswith("wl") else "cable" if name.startswith("e") else None, **load(x)}
+    except (AttributeError, KeyError, TypeError): return {"err": "The test server didn\u2019t answer" if not any(x.get("type") in ("download", "upload") for x in L) else "The test stopped halfway"}
+def once():
+    try: os.unlink(OUT)
+    except OSError: pass
+    try: subprocess.run(START, capture_output=True, timeout=150)
+    except (subprocess.TimeoutExpired, OSError) as e: print("test:", type(e).__name__, flush=True)
+    L = lines(); r = result(L)
+    if "err" in r: print("test failed:", r["err"], "|", "; ".join(str(x.get("message", x.get("error", "")))[:160] for x in L if x.get("type") == "log" or "error" in x)[:400], flush=True)
+    return r
+def test(retry=False):
+    """busy is held by the caller and let go here"""
+    try:
+        began[0] = time.time(); r = once()
+        if "err" in r and retry and not os.path.exists(SAFE): began[0] = 0; time.sleep(AGAIN); began[0] = time.time(); r = once()
+        add({"t": int(began[0]), **r}); newest()
+    except Exception as e: print("test:", type(e).__name__, e, flush=True)
+    finally: began[0] = 0; busy.release()
+def going():
+    if not began[0]: return None
+    o = {"phase": "ping", "v": None, "p": 0}
+    for x in lines():
+        k = {"download": "down", "upload": "up"}.get(x.get("type"))
+        try:
+            if x.get("type") == "ping": o["ping"] = round(x["ping"]["latency"], 1)
+            elif k:
+                if k == "up" and o["phase"] == "down": o["down"] = o["v"]
+                o.update(phase=k, v=mb(x[x["type"]]), p=max(0, min(1, float(x[x["type"]].get("progress", 0)))))
+        except (KeyError, TypeError, ValueError): pass
+    return o
+
+# ---- when ----
+def every():
+    try: v = json.load(open(TIMES)).get("speed")
+    except (OSError, ValueError, AttributeError): v = None
+    return v if v in EVERY else 21600
+def after(now, step):
+    """The next time: 17 minutes past (once a day: 06:17)"""
+    day = int(dt.datetime.combine(dt.date.fromtimestamp(now), dt.time()).timestamp()); s = day + (MINUTE * 60 if step > 1800 else MINUTE % 30 * 60) + (6 * 3600 if step == 86400 else 0)
+    return s + max(0, int((now - s) // step) + 1) * step if now >= s else s
+def clock():
+    step = every(); nxt = after(time.time(), step)
+    while True:
+        time.sleep(5); now = time.time()
+        if every() != step or nxt - now > step: step = every(); nxt = after(now, step); continue
+        if now < nxt: continue
+        if now - nxt < 600 and not os.path.exists(SAFE) and busy.acquire(blocking=False): threading.Thread(target=test, args=(True,), daemon=True).start()
+        nxt = after(now, step)
+
+# ---- the page ----
+def state(days):
+    now = time.time(); w = rows("t>=?", (now - days * 86400,)); last = rows("err is null", (), "order by t desc limit 1"); o = {"time": int(now), "every": every(), "next": None if os.path.exists(SAFE) else after(now, every()), "safe": os.path.exists(SAFE), "usual": usual(now), "run": going(), "last": last[0] if last else None, "tests": w[-300:]}
+    if len(w) > 240:   # one point a day is enough for the graph
+        g = {}
+        for x in w:
+            if "err" not in x: g.setdefault(dt.date.fromtimestamp(x["t"]), []).append(x)
+        o["daily"] = [{"t": l[len(l) // 2]["t"], **{k: v for k in NUM if (v := middle(l, k)) is not None}, "n": len(l)} for l in g.values()]
+    return o
+class Unix(http.client.HTTPConnection):
+    def connect(self): self.sock = socket.socket(socket.AF_UNIX); self.sock.settimeout(20); self.sock.connect(SYSTEM)
+def check(pw, who):
+    try:
+        c = Unix("goto"); c.request("POST", "/check-password", json.dumps({"password": str(pw)[:64]}), {"X-Home": "1", "X-Forwarded-For": who}); r = c.getresponse(); return r.status, json.loads(r.read() or b"{}")
+    except Exception as e: print("password:", type(e).__name__, flush=True); return 503, {"error": "Can\u2019t check the password right now"}
+class H(http.server.BaseHTTPRequestHandler):
+    timeout = 20
+    def address_string(self): return "goto"
+    def log_message(self, *a): pass
+    def out(self, code, d):
+        b = json.dumps(d).encode(); self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.send_header("X-Content-Type-Options", "nosniff"); self.end_headers()
+        if self.command != "HEAD":
+            try: self.wfile.write(b)
+            except OSError: pass   # the page was closed
+    def do_GET(self):
+        u = urllib.parse.urlsplit(self.path)
+        if u.path == "/health": return self.out(200, {"ok": True})
+        if u.path != "/state": return self.out(404, {"error": "Not found"})
+        try: days = max(1, min(366, int(urllib.parse.parse_qs(u.query).get("days", ["7"])[0])))
+        except ValueError: return self.out(400, {"error": "Bad request"})
+        self.out(200, state(days))
+    do_HEAD = do_GET
+    def do_POST(self):
+        if self.headers.get("X-Home") != "1" or self.headers.get("Host", "").split(":")[0].lower() not in HOSTS: return self.out(403, {"error": "Not allowed"})
+        try: body = json.loads(self.rfile.read(max(0, min(int(self.headers.get("Content-Length", 0) or 0), 1000))) or b"{}")
+        except ValueError: body = {}
+        if self.path != "/test": return self.out(404, {"error": "Not found"})
+        code, r = check(body.get("password", "") if isinstance(body, dict) else "", self.headers.get("X-Forwarded-For", "?").split(",")[-1].strip())
+        if code != 200 or r.get("ok") is not True: return self.out(code if code >= 400 else 503, {"error": r.get("error") or "Wrong password"})
+        if os.path.exists(SAFE): return self.out(409, {"error": "Safe mode is on, so there is no internet"})
+        if not busy.acquire(blocking=False): return self.out(409, {"error": "A test is already running"})
+        began[0] = time.time(); threading.Thread(target=test, daemon=True).start(); self.out(202, {"ok": True})
+class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
+def take(p):
+    """Speedtest Tracker's results, times in UTC and speeds in bytes a second. Can be repeated: what is there already stays"""
+    c = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=10); n = len(rows())
+    for at, ping, down, up, data in c.execute("select created_at,ping,download,upload,data from results where status='completed' order by id"):
+        x = json.loads(data or "{}"); loss = x.get("packetLoss"); t = int(dt.datetime.fromisoformat(at).replace(tzinfo=dt.timezone.utc).timestamp())
+        add({"t": t, "down": round(down * 8 / 1e6, 1), "up": round(up * 8 / 1e6, 1), "ping": round(ping, 1), "jit": (x.get("ping") or {}).get("jitter"), "loss": None if loss is None else round(loss, 2), "at": (x.get("server") or {}).get("location"), **load(x)})
+        w = load(x); c2 = db()   # results taken over before these were kept
+        with c2: w and c2.execute(f"update tests set {','.join(k + '=?' for k in w)} where t=? and dq is null", (*w.values(), t))
+        c2.close()
+    newest(); print(len(rows()) - n, "results taken over,", len(rows()), "in all")
+if __name__ == "__main__":
+    os.umask(0o077); upgrade()
+    if sys.argv[1:2] == ["import"]: sys.exit(take(sys.argv[2]))
+    if os.path.exists(SOCK): os.unlink(SOCK)
+    newest(); threading.Thread(target=clock, daemon=True).start(); Srv(SOCK, H).serve_forever()

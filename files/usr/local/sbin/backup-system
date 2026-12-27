@@ -2,13 +2,13 @@
 """Nightly incremental backup of the system drive (backup-system.timer, 02:30) to the hidden folder /srv/data/.system-backup.
 Only changed parts are stored, compressed. Keeps 7 daily, 4 weekly, 6 monthly.
 Never passes 5 GB: Borg refuses to write beyond its quota, and the oldest backups are removed to make room.
-Phone alert (through Uptime Kuma) from 4.5 GB, on failure, or if no backup has arrived for 26 hours.
+home-watch reads backup.json and tells the Telegram group from 4.5 GB, on failure, or after 26 hours without a backup.
 Movies and photos are NOT included. Run by hand: sudo backup-system    Restoring: HOW-TO-RESTORE.txt in that folder"""
-import fcntl, json, os, shutil, sqlite3, subprocess, sys, time, urllib.parse, urllib.request
+import fcntl, glob, json, os, shutil, sqlite3, subprocess, sys, time
 DATA = "/srv/data"; ROOT = DATA + "/.system-backup"; REPO = ROOT + "/repo"; WORK = "/var/lib/backup-system"
-OUT = "/opt/apps/goto/site/backup.json"; TOKEN = "/etc/backup-system.token"
+OUT = "/opt/apps/goto/site/backup.json"
 LIMIT, QUOTA, NEAR = 5.0e9, "4.8G", 4.5e9   # the quota leaves room for Borg's own index files and tidying up
-SOURCES = ["/", "/boot/efi"]; APPS = "/opt/apps"
+SOURCES = ["/", "/boot/efi"]; APPS = "/opt/apps"; OURS = "/var/lib/home-*"   # OURS: the histories of our own services
 SKIP = ["/tmp", "/var/tmp", "/var/cache", "/var/lib/containerd", "/var/lib/docker", "/var/lib/apt/lists", "/var/backups/app-updates",
         "/var/lib/homescreen/.cache", "/lost+found"]
 def env(): return {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "BORG_BASE_DIR": WORK + "/borg", "BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK": "yes", "BORG_RELOCATED_REPO_ACCESS_IS_OK": "yes"}
@@ -22,7 +22,8 @@ def clean_databases():
     """Live databases can be caught mid-write, so SQLite makes a clean copy, which is stored in place of the live file."""
     top = ROOT + "/databases";  # on the media drive, so the walk over the system drive never meets it
     shutil.rmtree(top, ignore_errors=True); found = []
-    for base, _, files in os.walk(APPS):
+    for base, inner, files in (x for d in [APPS, *sorted(filter(os.path.isdir, glob.glob(OURS)))] for x in os.walk(d)):
+        inner[:] = [i for i in inner if os.path.join(base, i) not in SKIP]
         for f in files:
             src = os.path.join(base, f)
             try:
@@ -40,9 +41,9 @@ def backup():
     os.makedirs(ROOT, mode=0o700, exist_ok=True); os.makedirs(WORK, mode=0o700, exist_ok=True)
     if not os.path.exists(REPO):
         borg("init", "-e", "none", "--storage-quota", QUOTA, REPO); borg("config", REPO, "max_segment_size", "52428800")
-    top, dbs = clean_databases(); skip = SKIP + [WORK] + [d + x for d in dbs for x in ("", "-wal", "-shm")]
+    top, dbs = clean_databases(); skip = SKIP + [WORK] + [d + x for d in dbs for x in ("", "-wal", "-shm", "-journal")]   # an unfinished journal next to a clean copy would spoil it when restored
     cmd = ["create", "--one-file-system", "--compression", "zstd,6", "--checkpoint-interval", "86400", "--exclude-caches"]
-    for s in skip: cmd += ["--exclude", ("pf:" if s in dbs or s.endswith(("-wal", "-shm")) else "pp:") + s]
+    for s in skip: cmd += ["--exclude", ("pf:" if s in dbs or s.endswith(("-wal", "-shm", "-journal")) else "pp:") + s]
     name = REPO + "::" + time.strftime("%Y-%m-%d_%H%M%S")
     cmd += [name] + SOURCES + [f"{top}/.{d}" for d in dbs]; dropped = 0
     while True:
@@ -59,14 +60,12 @@ def backup():
     if time.localtime().tm_wday == 6: borg("check", "--repository-only", REPO)
     shutil.rmtree(top, ignore_errors=True)
     return dropped
-def tell(up, msg):
-    try:
-        q = urllib.parse.urlencode({"status": "up" if up else "down", "msg": msg})
-        urllib.request.urlopen(f"http://127.0.0.1:3001/api/push/{open(TOKEN).read().strip()}?{q}", timeout=15).read()
-    except Exception as e: print("Could not reach Uptime Kuma:", type(e).__name__)
-def status(**k):
+def stamp(a): return int(time.mktime(time.strptime(a, "%Y-%m-%d_%H%M%S")))
+def status(took, **k):
+    """For the Backups widget and the alerts. log: [when, worked, seconds] of the last 30, started with the backups that are there"""
     try: old = json.load(open(OUT))
     except (OSError, ValueError): old = {"time": 0}
+    log = old.get("log") or [[t, 1, None] for t in k.get("had", [])[:-1]]; k.pop("had", None); k["log"] = (log + [[int(time.time()), int(k["ok"]), round(took)]])[-30:]
     with open(OUT + ".new", "w") as f: json.dump({**old, **k}, f)
     os.chmod(OUT + ".new", 0o644); os.replace(OUT + ".new", OUT)
 def main():
@@ -75,9 +74,10 @@ def main():
     except BlockingIOError: sys.exit("Already running")
     t = time.time()
     try: dropped = backup()
-    except Exception as e: shutil.rmtree(ROOT + "/databases", ignore_errors=True); status(ok=False); tell(False, f"Backup failed: {e}"[:250]); sys.exit(f"Backup failed: {e}")
+    except Exception as e: shutil.rmtree(ROOT + "/databases", ignore_errors=True); status(time.time() - t, ok=False); sys.exit(f"Backup failed: {e}")
     s = size(); near = s >= NEAR; msg = f"Backups use {s/1e9:.1f} GB of the {LIMIT/1e9:.0f} GB limit"
     if dropped: msg += f"; removed the {dropped} oldest to make room"
-    status(ok=True, time=int(time.time()), gb=round(s / 1e9, 1), limit=round(LIMIT / 1e9), near=near); tell(not near and not dropped, msg)
-    print(f"{msg}. {len(archives())} kept, took {time.time() - t:.0f} s")
+    have = [stamp(a) for a in archives()]
+    status(time.time() - t, had=have, kept=len(have), first=have[0], ok=True, time=int(time.time()), gb=round(s / 1e9, 1), limit=round(LIMIT / 1e9), near=near, dropped=dropped)
+    print(f"{msg}. {len(have)} kept, took {time.time() - t:.0f} s")
 if __name__ == "__main__": main()

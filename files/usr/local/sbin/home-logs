@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Faults and logs for http://goto/logs. Listens on a private socket that only the goto (Caddy) container can reach.
+"""Faults and logs for http://goto/uptime. Listens on a private socket that only the goto (Caddy) container can reach.
 /faults: what home-diag found, in plain words, no password needed (as with Drops on the Network page).
 /log: the server's and the apps' own messages, only after the System password. Website names, passwords and keys are taken out.
 It only reads. Nothing is kept longer than 7 days (journald.conf.d/keep.conf, home-diag)."""
@@ -14,7 +14,7 @@ SAY = {"server has no network": ("The server had no network", "net"), "weak Wi-F
        "all DNS failing": ("Website names couldn\u2019t be looked up", "net"), "camera video port closed": ("The camera gave no picture", "net"), "server's Tailscale offline": ("The server was offline on Tailscale", "vpn"),
        "server exit node not approved": ("The server\u2019s exit node isn\u2019t approved", "vpn"), "proton's Tailscale offline": ("The VPN was offline on Tailscale", "vpn"), "proton exit node not approved": ("The VPN\u2019s exit node isn\u2019t approved", "vpn"),
        "Proton VPN has no internet": ("The VPN had no internet", "vpn"), "server very hot": ("The server was very hot", "srv"), "server low on memory": ("The server was low on memory", "srv")}
-APP = {"jellyfin": "Movies", "uptime-kuma": "Monitors", "speedtest-tracker": "Speed test", "goto": "Web pages", "go2rtc": "Camera video", "proton-vpn": "VPN", "proton-tailscale": "VPN (Tailscale)"}
+APP = {"jellyfin": "Movies", "goto": "Web pages", "go2rtc": "Camera video", "proton-vpn": "VPN", "proton-tailscale": "VPN (Tailscale)"}
 def words(f):
     if f in SAY: return SAY[f]
     for end, say in ((" not answering", " didn\u2019t answer"), (" losing packets", " had a bad connection"), (" slow", " was slow")):
@@ -80,13 +80,13 @@ WARN = r"\[(?:warn|warning|WRN)\]|\blevel=warn|\"level\":\"warn\"|\b(?:WARN|WARN
 reE, reW = re.compile(ERR), re.compile(WARN)
 AREAS = {"net": (["home-net", "home-map", "dhcpcd", "wpa_supplicant", "avahi-daemon", "ifup", "ifdown", "homefw-ipv6", "nft"], []),
          "vpn": (["tailscaled", "home-vpn", "proton-use"], ["proton-vpn", "proton-tailscale"]), "ads": (["AdGuardHome"], []),
-         "app": (["dockerd", "containerd", "update-apps"], ["jellyfin", "uptime-kuma", "speedtest-tracker", "go2rtc"]),
+         "app": (["dockerd", "containerd", "update-apps"], ["jellyfin", "go2rtc"]),
          "sign": (["sshd", "sshd-session", "sshd-auth", "sudo", "su", "login", "systemd-logind", "fail2ban-server", "fail2ban.actions", "polkitd", "smbd"], []),
-         "hub": (["home-system", "home-cam", "home-extras", "home-logs", "home-readings", "home-diag", "home-display", "home-fold", "home-lid", "home-touch"], ["goto"])}
+         "hub": (["home-system", "home-cam", "home-extras", "home-logs", "home-readings", "home-speed", "home-diag", "home-display", "home-fold", "home-lid", "home-touch"], ["goto"])}
 WHERE = {n: a for a, (i, c) in AREAS.items() for n in i + c}
 NAME = {**APP, "AdGuardHome": "Ad blocker", "tailscaled": "Tailscale", "home-vpn": "VPN", "proton-use": "VPN", "kernel": "Linux", "systemd": "Services", "dhcpcd": "Network address", "wpa_supplicant": "Wi-Fi", "home-net": "Cable and Wi-Fi", "home-map": "Network map",
         "sudo": "Admin command", "sshd": "Remote sign-in", "sshd-session": "Remote sign-in", "systemd-logind": "Sign-in", "smbd": "File sharing", "dockerd": "Apps", "containerd": "Apps", "smartd": "Drive health", "CRON": "Schedule", "home-diag": "Fault check",
-        "home-system": "Hub settings", "home-cam": "Cameras page", "home-extras": "Photos and board", "home-logs": "Logs page", "update-apps": "App updates", "backup-system": "Backup", "avahi-daemon": "Device discovery"}
+        "home-system": "Hub settings", "home-cam": "Cameras page", "home-extras": "Photos and board", "home-logs": "Monitors page", "home-speed": "Speed test", "update-apps": "App updates", "backup-system": "Backup", "avahi-daemon": "Device discovery"}
 HIDE = [(re.compile(r"(?i)\b(bearer|basic) [\w.+/=-]{8,}"), r"\1 <hidden>"), (re.compile(r"(question=\"?;?)[^\s\"\\]+"), r"\1<site>"), (re.compile(r"\b(host|domain|qname|name)=\"?[\w-]+(\.[\w-]+)+\.?\"?"), r"\1=<site>"),
         (re.compile(r"(?i)((?:pass(?:word|wd|phrase)?|secret|token|api_?key|auth_?key|private_?key|preshared_?key|authorization|cookie|pin)[\"']?\s*[=:]\s*[\"']?)(?!<)[^\s\"',;&]{3,}"), r"\1<hidden>"),
         (re.compile(r"tskey-[\w-]+"), "<hidden>"), (re.compile(r"(://[^:/@\s]+:)[^@\s]+@"), r"\1<hidden>@"), (re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]*"), "<hidden>"), (re.compile(r"(?<![\w/+:])(?=[A-Za-z0-9+/]*\d)(?=[A-Za-z0-9+/]*[A-Z])[A-Za-z0-9+/]{40,}={0,2}(?![\w/+])"), "<hidden>")]

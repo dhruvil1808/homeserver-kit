@@ -18,8 +18,10 @@ def folded(fds):
     return False
 def main():
     if "--on" in sys.argv: return switch(False)
-    fds = [os.open("/dev/input/" + os.path.basename(e), os.O_RDONLY | os.O_NONBLOCK) for d in inputs()
-           if name(d) in ("Intel Virtual Switches", "Intel HID switches") for e in glob.glob(d + "/event*")]
+    found = [d for d in inputs() if name(d) in ("Intel Virtual Switches", "Intel HID switches")]
+    # Some laptops have two. Only the one behind its embedded controller (PNP0C09) follows the hinge; the other keeps what it read at start-up.
+    real = [d for d in found if "/PNP0C09:" in os.path.realpath(d)] or found
+    fds = [os.open("/dev/input/" + os.path.basename(e), os.O_RDONLY | os.O_NONBLOCK) for d in real for e in glob.glob(d + "/event*")]
     if not fds: sys.exit("no fold switch found")
     was = None
     while True:

@@ -1,0 +1,7 @@
+[Unit]
+Description=History for the Monitors page, every minute
+[Timer]
+OnCalendar=*:*:40
+AccuracySec=1s
+[Install]
+WantedBy=timers.target

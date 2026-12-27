@@ -1,0 +1,15 @@
+[Unit]
+Description=History for the Monitors page
+After=home-diag.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/home-uptime
+Nice=10
+StateDirectory=home-uptime
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/apps/goto/site
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes

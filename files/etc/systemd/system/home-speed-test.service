@@ -1,0 +1,32 @@
+# Started by home-speed. Ookla's program, version 1.3.0, from https://www.speedtest.net/apps/cli (free for personal use; you accepted its terms with SPEED=yes in your settings)
+[Unit]
+Description=One internet speed test
+[Service]
+Type=oneshot
+# the - : a failed test is not a broken service
+ExecStart=-/usr/local/lib/ookla/speedtest --accept-license --accept-gdpr --format=jsonl --progress=yes --progress-update-interval=250
+StandardOutput=truncate:/run/home-speed-test/out.jsonl
+TimeoutStartSec=120
+# a user that exists only while it runs, with no rights, that sees no files of ours
+DynamicUser=yes
+PrivateTmp=yes
+Environment=HOME=/tmp
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+InaccessiblePaths=/opt /srv /var/lib /run/dbus -/run/docker.sock
+# the internet only, over IPv4: not this server, the home network or Tailscale. So it asks Cloudflare for names, not our own DNS
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+BindReadOnlyPaths=/usr/local/lib/ookla/resolv.conf:/etc/resolv.conf
+IPAddressDeny=127.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 ::/0
+MemoryMax=200M

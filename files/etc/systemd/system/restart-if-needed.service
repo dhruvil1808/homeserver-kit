@@ -1,0 +1,5 @@
+[Unit]
+Description=Restart the server if an update needs it and nothing is in the way
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/restart-if-needed run

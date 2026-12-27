@@ -8,7 +8,7 @@ Device away    --> Tailscale (encrypted) --> the same server, the same address
 ```
 
 - **Addresses.** `http://goto` only moves you to the encrypted address, the server's Tailscale name. Tailscale gets its certificate from Let's Encrypt. At home, the ad blocker answers that name with the server's home address, so traffic stays at home.
-- **Caddy** (container `goto`) is the only way in to the apps. Their own ports are closed to the home network.
+- **Caddy** (container `goto`) is the only way in to the apps. Their own ports are closed to the home network. The hub's own pages carry a Content-Security-Policy and other security headers (`nosniff`, `X-Frame-Options`, HSTS); the proxied apps keep their own.
 - **Small programs** (`home-system`, `home-cam`, `home-vpn`, `home-extras`, `home-logs`, `home-speed`) listen on sockets in `/run`, not on network ports. Only Caddy's container has those sockets.
 - **The computer's own screen** uses plain `http://goto`, which never leaves the machine.
 
@@ -30,7 +30,7 @@ Device away    --> Tailscale (encrypted) --> the same server, the same address
 
 | From | Allowed |
 |---|---|
-| Home network | SSH, DNS, home page (80, 443), files (445, only encrypted), camera video (8555/UDP) |
+| Home network | SSH, DNS, home page (80, 443), files (445, encrypted and signed), camera video (8555/UDP) |
 | Tailscale | Everything here. Tailscale's own access rules decide who gets what |
 | Jellyfin | The internet, but not your home network or the home page |
 | Anywhere | Ping, Tailscale's port (41641/UDP) |
@@ -50,7 +50,7 @@ The system log and the apps' logs are kept together for 7 full days (`/etc/syste
 | Camera | Encrypted with the security chip (TPM), opened only in memory. Without a chip, with a key file on the system drive |
 | Telegram bot's key | In `/var/lib/home-notify/telegram.json`, administrator only. It is also in the backups |
 | VPN keys, Tailscale, certificate | Files, administrator only |
-| SSH | Keys only, no passwords |
+| SSH | Keys only, no passwords. Repeated failed attempts from any device are banned for 15 minutes (fail2ban, which reads the `sshd-session` log) |
 
 Pages that change something need the header `X-Home` and a known host name, so other websites can't trigger them. The sign-in of the Cameras page and the log is remembered for 90 days and ends when the System password changes.
 

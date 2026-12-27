@@ -10,7 +10,9 @@ The kit was made from a home server in daily use. It is tried on a Debian 13 vir
 - Safe mode: the server and an app lost the internet, the pages and films still opened from the pretend phone, and all came back afterwards
 - The log and refresh times refusing without the password, and the test passwords not appearing in the log
 - Adding and removing a VPN country, with a made-up file
-- File sharing: a program that asked for no encryption still got an encrypted connection, and one older than SMB 3 was refused
+- File sharing: a program that asked for no encryption still got an encrypted connection, and one older than SMB 3 was refused; signing is required
+- Security headers on the hub pages (not the proxied apps) — all pages rendered with no Content-Security-Policy errors in Chrome
+- fail2ban caught an SSH brute-force burst (its journal match now reads `sshd-session`) and banned the source
 - A backup, and `install.sh check`
 
 ## Worked with an earlier version, not repeated

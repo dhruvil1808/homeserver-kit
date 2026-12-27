@@ -30,7 +30,7 @@ Device away    --> Tailscale (encrypted) --> the same server, the same address
 
 | From | Allowed |
 |---|---|
-| Home network | SSH, DNS, home page (80, 443), files (445), camera video (8555/UDP) |
+| Home network | SSH, DNS, home page (80, 443), files (445, only encrypted), camera video (8555/UDP) |
 | Tailscale | Everything here. Tailscale's own access rules decide who gets what |
 | Jellyfin | The internet, but not your home network or the home page |
 | Anywhere | Ping, Tailscale's port (41641/UDP) |

@@ -134,7 +134,7 @@ Then test it. On a phone on the guest Wi-Fi, with mobile data and Tailscale off,
 | Change the camera's password | On the camera first, then `sudo camera-secrets set` |
 | See what went wrong | `http://goto/uptime`, or `sudo home-diag report 24` |
 | Add or remove a VPN country | VPN page, Edit |
-| Update the kit | `git pull`, `./setup.sh` for new questions, then `sudo ./install.sh run` for `apps`, `hub`, `speed`, `camera`, `vpn`, `upkeep`, `telegram`, `firewall`, `display` and `failover`, if you use them. After `vpn`, the exit node in Tailscale is called `vpn` |
+| Update the kit | `git pull`, `./setup.sh` for new questions, then `sudo ./install.sh run` for `files`, `apps`, `hub`, `speed`, `camera`, `vpn`, `upkeep`, `telegram`, `firewall`, `display` and `failover`, if you use them. After `vpn`, the exit node in Tailscale is called `vpn` |
 | Stop the Telegram messages | `sudo home-notify telegram off` |
 | Restore a backup | Read `/srv/data/.system-backup/HOW-TO-RESTORE.txt` |
 

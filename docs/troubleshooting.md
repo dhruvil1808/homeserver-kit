@@ -22,6 +22,7 @@ Look at `http://goto/uptime` first. On the server, start with `sudo ./install.sh
 | **A nightly "no internet" alert** | Your router refreshes its connection. Put the times in `REFRESH` in `files/usr/local/sbin/home-notify` and run `telegram` again |
 | **Speed test fails** | `journalctl -u home-speed -u home-speed-test`. It needs a direct way to the internet over IPv4 |
 | **The pages don't open at home when the router is off** | That needs the `failover` step and at least two Wi-Fi units or a camera in your settings, on the same cable network as the server. The internet stays away, of course |
+| **An old device can't open the shared files** | File sharing only accepts encrypted connections (SMB 3). Update the device, or watch through the Movies page |
 | **The screen stays black** | `journalctl -u home-display -b`. Go back to text with `sudo home-screen off` |
 
 ## Undo one part

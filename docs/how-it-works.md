@@ -63,10 +63,11 @@ Pages that change something need the header `X-Home` and a known host name, so o
 
 ## Known limits
 1. **A stolen computer.** Unless you encrypted the system drive when installing Debian, somebody with the whole computer can get at its data, also on the encrypted data drive, because that unlocks by itself.
-2. **Backups are in the same computer,** and don't include films and photos.
+2. **Backups are in the same computer,** and don't include films and photos. For the system's part, copy the folder `/srv/data/.system-backup` to an **encrypted** USB drive now and then: the backups contain passwords and keys, and are not encrypted themselves.
 3. **People on your Wi-Fi are trusted** with the home page, family board, volume and brightness. Use guest Wi-Fi for visitors, and test that it is kept apart ([guide](guide.md#guests)).
 4. **Apps follow the newest version.** An update that is harmful but works would be installed.
 5. **The ad blocker keeps 7 to 14 days of lookups**, because it deletes a whole file at a time. Change that on its page: Settings, General settings, Query logs configuration. Servers installed with the first version of the kit keep 90 days until you change it there.
 6. **Alerts come from the server itself.** When it is off, frozen or without internet, nobody is told. Don't rely on it for safety or medicine.
 7. **Everybody in the Telegram group** can cancel restarts and tick off reminders.
 8. Cameras usually send their video unencrypted inside the home.
+9. **Jellyfin accounts are for people you trust.** In versions up to 12.4 somebody with an account can use a crafted profile picture to overload Jellyfin or make it open addresses inside your home ([advisory](https://github.com/jellyfin/jellyfin/security/advisories/GHSA-cf3c-8m59-2vhx)). There was no fixed version on 28 Dec 2026.

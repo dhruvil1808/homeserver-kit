@@ -24,6 +24,7 @@ The kit was made from a home server in daily use. It is tried on a Debian 13 vir
 - Security headers on the hub pages (not the proxied apps) — all pages rendered with no Content-Security-Policy errors in Chrome
 - fail2ban caught an SSH brute-force burst (its journal match now reads `sshd-session`) and banned the source
 - A backup, and `install.sh check`
+- The drive check with a USB stick that has no drive number, in a simulation: the other drives stay "available", and a missing drive is still noticed
 
 ## Worked with an earlier version, not repeated
 - Wrong answers in setup, refusing the system drive and a mistyped name, encrypted swap

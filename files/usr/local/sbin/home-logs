@@ -23,12 +23,12 @@ def words(f):
     if f.endswith(" failing health check"): return f"Drive {f[:-21]} failed its health check", "srv"
     f = re.sub(r"^app: [0-9a-f]{12}_", "app: ", f)   # Docker's temporary name while an app is being replaced
     if f.startswith("app: "): return f"{APP.get(f[5:], f[5:])} wasn\u2019t running", "vpn" if f[5:].startswith("proton") else "app"
-    if f.startswith("service: run-"): return "A one-off task failed", "srv"
+    if f.startswith("page: "): return f"{f[6:]} didn\u2019t open", "app"
     if f.startswith("service: "): return f"{f[9:].removesuffix('.service')} failed", "srv"
     return f[:1].upper() + f[1:], "srv"
 cache = {}; cl = threading.Lock()
 def records(since):
-    """(time, faults, connection) of every check, oldest first. Files are read again only when they changed."""
+    """(time, faults, connection, exact times of breaks, planned work) of every check, oldest first. Files are read again only when they changed."""
     out = []
     with cl:
         files = sorted(glob.glob(DIAG + "/20*.jsonl"))
@@ -42,7 +42,7 @@ def records(since):
                 R = []
                 with open(p) as f:
                     for l in f:
-                        try: r = json.loads(l); R.append((r["t"], tuple(r["faults"]), r["link"]["use"]))
+                        try: r = json.loads(l); R.append((r["t"], tuple(f for f in r["faults"] if not re.match(r"service: run-[pu]?\d", f)), r["link"]["use"], r.get("brk") or {}, bool(r.get("work"))))   # commands started by hand don't count
                         except (ValueError, KeyError, TypeError): pass
                 cache[p] = (key, R)
             out += [r for r in cache[p][1] if r[0] >= since]
@@ -53,19 +53,24 @@ def boots():
     return [(x["last_entry"] // 10**6, y["first_entry"] // 10**6) for x, y in zip(b, b[1:])]
 def faults(hours):
     now = int(time.time()); since = now - hours * 3600; R = records(since); ev = {}
-    for i, (t, F, use) in enumerate(R):
+    for i, (t, F, use, brk, work) in enumerate(R):
         for f in F:
             e = ev.setdefault(f, [])
-            if e and t - e[-1]["to"] <= 400 and (f in R[i - 1][1] or "DNS" in f or "VPN" in f): e[-1]["to"] = t
-            else: e.append({"from": t, "to": t, "on": use, "f": f})
+            if f in brk:   # its exact times are known
+                for a, b in brk[f]:
+                    if e and a - e[-1]["to"] <= 5: x = e[-1]; x.update(to=max(b, x["to"]) if x.get("exact") else b, exact=True, work=x["work"] and work, **{"from": min(a, x["from"])})
+                    else: e.append({"from": a, "to": b, "on": use, "f": f, "exact": True, "work": work})
+                    e[-1]["last"] = t if b >= t - 5 else 0
+            elif e and t - e[-1]["to"] <= 400 and (f in R[i - 1][1] or "DNS" in f or "VPN" in f): e[-1].update(to=t, last=t, exact=False, work=e[-1]["work"] and work)
+            else: e.append({"from": t, "to": t, "on": use, "f": f, "last": t, "work": work})
     L = sorted((x for e in ev.values() for x in e), key=lambda x: (x["from"], x["f"])); last = R[-1][0] if R else 0; out = []
-    for x in L: x["title"], x["area"] = words(x.pop("f")); x["now"] = x["to"] == last and now - last < 200
+    for x in L: x["title"], x["area"] = words(x.pop("f")); x["now"] = x.pop("last") == last and now - last < 200; x["to"] += 0 if x.pop("exact", False) else 60
     while L:   # when much of the network goes at the same moment it is one fault, not ten
         a = L.pop(0); g = [x for x in L if a["area"] == x["area"] in ("net", "app") and x["from"] - a["from"] <= 70]
         if len(g) >= 2:
             L = [x for x in L if x not in g]; g = [a] + g; t = SAY["server has no network"][0]; names = [x["title"] for x in g]
-            a = {"from": a["from"], "to": max(x["to"] for x in g), "on": a["on"], "area": a["area"], "now": any(x["now"] for x in g), "title": t if t in names else "Much of the network had trouble" if a["area"] == "net" else f"{len(set(names))} apps weren\u2019t running", "parts": [n for n in dict.fromkeys(names) if n != t]}
-        a["to"] += 60; out.append(a)
+            a = {"from": a["from"], "to": max(x["to"] for x in g), "on": a["on"], "area": a["area"], "now": any(x["now"] for x in g), "work": all(x["work"] for x in g), "title": t if t in names else "Much of the network had trouble" if a["area"] == "net" else f"{len(set(names))} apps weren\u2019t running", "parts": [n for n in dict.fromkeys(names) if n != t]}
+        out.append(a)
     for off, on in boots():
         if on >= since: out.append({"from": off, "to": on, "area": "srv", "title": "The server restarted", "boot": True, "now": False})
     out.sort(key=lambda x: -x["from"]); T = [since] + [r[0] for r in R] + [now]
@@ -82,11 +87,11 @@ AREAS = {"net": (["home-net", "home-map", "dhcpcd", "wpa_supplicant", "avahi-dae
          "vpn": (["tailscaled", "home-vpn", "proton-use"], ["proton-vpn", "proton-tailscale"]), "ads": (["AdGuardHome"], []),
          "app": (["dockerd", "containerd", "update-apps"], ["jellyfin", "go2rtc"]),
          "sign": (["sshd", "sshd-session", "sshd-auth", "sudo", "su", "login", "systemd-logind", "fail2ban-server", "fail2ban.actions", "polkitd", "smbd"], []),
-         "hub": (["home-system", "home-cam", "home-extras", "home-logs", "home-readings", "home-speed", "home-diag", "home-display", "home-fold", "home-lid", "home-touch"], ["goto"])}
+         "hub": (["home-system", "home-cam", "home-extras", "home-logs", "home-readings", "home-speed", "home-music", "home-diag", "home-display", "home-fold", "home-lid", "home-touch"], ["goto"])}
 WHERE = {n: a for a, (i, c) in AREAS.items() for n in i + c}
 NAME = {**APP, "AdGuardHome": "Ad blocker", "tailscaled": "Tailscale", "home-vpn": "VPN", "proton-use": "VPN", "kernel": "Linux", "systemd": "Services", "dhcpcd": "Network address", "wpa_supplicant": "Wi-Fi", "home-net": "Cable and Wi-Fi", "home-map": "Network map",
         "sudo": "Admin command", "sshd": "Remote sign-in", "sshd-session": "Remote sign-in", "systemd-logind": "Sign-in", "smbd": "File sharing", "dockerd": "Apps", "containerd": "Apps", "smartd": "Drive health", "CRON": "Schedule", "home-diag": "Fault check",
-        "home-system": "Hub settings", "home-cam": "Cameras page", "home-extras": "Photos and board", "home-logs": "Monitors page", "home-speed": "Speed test", "update-apps": "App updates", "backup-system": "Backup", "avahi-daemon": "Device discovery"}
+        "home-system": "Hub settings", "home-cam": "Cameras page", "home-extras": "Photos and board", "home-logs": "Monitors page", "home-speed": "Speed test", "home-music": "Music", "update-apps": "App updates", "backup-system": "Backup", "avahi-daemon": "Device discovery"}
 HIDE = [(re.compile(r"(?i)\b(bearer|basic) [\w.+/=-]{8,}"), r"\1 <hidden>"), (re.compile(r"(question=\"?;?)[^\s\"\\]+"), r"\1<site>"), (re.compile(r"\b(host|domain|qname|name)=\"?[\w-]+(\.[\w-]+)+\.?\"?"), r"\1=<site>"),
         (re.compile(r"(?i)((?:pass(?:word|wd|phrase)?|secret|token|api_?key|auth_?key|private_?key|preshared_?key|authorization|cookie|pin)[\"']?\s*[=:]\s*[\"']?)(?!<)[^\s\"',;&]{3,}"), r"\1<hidden>"),
         (re.compile(r"tskey-[\w-]+"), "<hidden>"), (re.compile(r"(://[^:/@\s]+:)[^@\s]+@"), r"\1<hidden>@"), (re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]*"), "<hidden>"), (re.compile(r"(?<![\w/+:])(?=[A-Za-z0-9+/]*\d)(?=[A-Za-z0-9+/]*[A-Z])[A-Za-z0-9+/]{40,}={0,2}(?![\w/+])"), "<hidden>")]
@@ -200,7 +205,7 @@ class H(http.server.BaseHTTPRequestHandler):
         code, r = check(body.get("password", "") if isinstance(body, dict) else "", self.headers.get("X-Forwarded-For", "?").split(",")[-1].strip())
         if code != 200 or r.get("ok") is not True: return self.out(code if code >= 400 else 503, {"error": r.get("error") or "Wrong password"})
         self.out(200, {"ok": True}, token())
-class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
+class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True; request_queue_size = 64   # the usual 5 turned visitors away when several pages opened at once
 if __name__ == "__main__":
     if os.path.exists(SOCK): os.unlink(SOCK)
     os.umask(0o177); Srv(SOCK, H).serve_forever()

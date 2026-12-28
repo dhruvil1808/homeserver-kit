@@ -12,7 +12,7 @@
 }
 (apps) {
 	# Apps below keep their own caching, or they would reload everything each time
-	@own not path /movies/* /photos/* /adblocker/* /fonts/*
+	@own not path /movies/* /photos/* /adblocker/* /fonts/* /api/music/art/* /api/music/file/*
 	header @own Cache-Control "no-store"
 	# Security headers on the hub's own pages only (not the proxied apps or the camera player)
 	@sec not path /movies/* /photos/* /adblocker/* /cam/* /fonts/* /up/*
@@ -210,6 +210,16 @@
 	}
 	handle_path /api/speed/* {
 		reverse_proxy unix//run/home-speed/api.sock
+	}
+	# Music player (home-music, which can only read the songs)
+	@musicpage path_regexp (?i)^/(music|songs)/?$
+	handle @musicpage {
+		root * /srv
+		rewrite * /music.html
+		file_server
+	}
+	handle_path /api/music/* {
+		reverse_proxy unix//run/home-music/api.sock
 	}
 	# Monitors: uptime, faults and the log (home-uptime, home-logs)
 	@uptime path_regexp (?i)^/uptime/?$

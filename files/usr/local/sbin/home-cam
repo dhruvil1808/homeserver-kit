@@ -124,6 +124,7 @@ class H(http.server.BaseHTTPRequestHandler):
 
 class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
+    request_queue_size = 64   # the usual 5 turned visitors away when several pages opened at once
 
 
 if os.path.exists(SOCK):

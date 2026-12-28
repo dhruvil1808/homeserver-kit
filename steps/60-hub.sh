@@ -3,13 +3,14 @@
 # Also safe mode (off until you turn it on) and the Monitors page with uptime, faults and logs; system and app logs are kept for 7 days.
 # Installs the pages, the small programs behind them and Caddy, the front door for everything.
 wanted(){ :; }
-S="home-system home-extras home-map home-logs"
+S="home-system home-extras home-map home-logs home-music"
 finished(){ local s; for s in $S; do active "$s" || return 1; done; up goto && [ "$(code /home)" = 200 ] && [ "$(code /api/logs/faults)" = 200 ] && [ "$(code /up/movies)" = 200 ] && [ "$(code /uptime)" = 200 ]; }
 perform(){
   [ -s /var/lib/home-system/password.json ] || person "First the passwords: sudo ./install.sh run passwords"
   [ -s /etc/goto-cert/cert.pem ] || person "First Tailscale: sudo ./install.sh run tailscale"
   getent passwd homemap >/dev/null || useradd --system --user-group --shell /usr/sbin/nologin homemap
   kit map | grep -q changed && CHANGED=1
+  apt_get python3-mutagen python3-pil   # names and covers inside the music files
   local f s; for s in $S; do put usr/local/sbin/$s 755; put etc/systemd/system/$s.service; done
   put usr/local/sbin/home-readings 755; put etc/systemd/system/home-readings.service; put etc/systemd/system/home-readings.timer
   (cd files/opt/apps/goto/site && find . -type f) | sed 's#^\./##' | while read -r f; do kit put "opt/apps/goto/site/$f" 644 >/dev/null || exit 1; done || exit 1

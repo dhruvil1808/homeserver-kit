@@ -161,7 +161,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if os.path.exists(SAFE): return self.out(409, {"error": "Safe mode is on, so there is no internet"})
         if not busy.acquire(blocking=False): return self.out(409, {"error": "A test is already running"})
         began[0] = time.time(); threading.Thread(target=test, daemon=True).start(); self.out(202, {"ok": True})
-class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
+class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True; request_queue_size = 64   # the usual 5 turned visitors away when several pages opened at once
 def take(p):
     """Speedtest Tracker's results, times in UTC and speeds in bytes a second. Can be repeated: what is there already stays"""
     c = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=10); n = len(rows())

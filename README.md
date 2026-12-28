@@ -6,6 +6,7 @@ Turns a spare laptop or PC into a private home server, step by step.
 |---|---|
 | Ad blocking for every device at home | AdGuard Home |
 | Your films, shows and photos | Jellyfin |
+| A music player for your own songs, with covers, a queue, and lists by artist and album | This kit |
 | One home page for everything, at `http://goto`, with widgets you place yourself | Caddy and small programs in this kit |
 | Secure access from anywhere, nothing open on your router | Tailscale |
 | A map of your home network, and uptime of everything for a year | This kit |

@@ -9,7 +9,7 @@ Device away    --> Tailscale (encrypted) --> the same server, the same address
 
 - **Addresses.** `http://goto` only moves you to the encrypted address, the server's Tailscale name. Tailscale gets its certificate from Let's Encrypt. At home, the ad blocker answers that name with the server's home address, so traffic stays at home.
 - **Caddy** (container `goto`) is the only way in to the apps. Their own ports are closed to the home network. The hub's own pages carry a Content-Security-Policy and other security headers (`nosniff`, `X-Frame-Options`, HSTS); the proxied apps keep their own.
-- **Small programs** (`home-system`, `home-cam`, `home-vpn`, `home-extras`, `home-logs`, `home-speed`) listen on sockets in `/run`, not on network ports. Only Caddy's container has those sockets.
+- **Small programs** (`home-system`, `home-cam`, `home-vpn`, `home-extras`, `home-logs`, `home-speed`, `home-music`) listen on sockets in `/run`, not on network ports. Only Caddy's container has those sockets.
 - **The computer's own screen** uses plain `http://goto`, which never leaves the machine.
 
 ## Network programs
@@ -18,11 +18,12 @@ Device away    --> Tailscale (encrypted) --> the same server, the same address
 | `home-map` | Every 10 seconds (can be changed in the gear), checks the router, internet, Wi-Fi units, camera and drives. Finds devices by hardware address, so a changed IP doesn't matter. With TP-Link Deco units it also hears which one the cable goes to |
 | `home-net` | Optional. Uses the cable while the router answers over it, and Wi-Fi otherwise. When the router is silent but two other devices at home answer (Wi-Fi units, camera), it keeps the cable, so the pages still work at home. The server only takes an address from the router itself, and keeps its own when the router is off. The cable borrows the Wi-Fi card's hardware address, so the server's IP stays the same |
 | `homefw-ipv6` | Every minute, puts the home's current IPv6 range in the firewall |
-| `home-diag` | Every minute, logs connections, DNS, services and temperature for 7 days. Never which sites are visited |
+| `home-diag` | Every minute, logs connections, DNS, services, temperature and whether the pages really open, for 7 days. It also notices breaks of a few seconds. Never which sites are visited |
 | `home-uptime` | Every minute, turns that log into the history on the Monitors page, kept for 400 days |
 | `home-speed` | Optional. The speed tests and their history. Ookla's program runs as a user without rights that can reach the internet, but not the server or your home network |
 | `home-notify`, `home-watch` | Optional. Reminders, the morning summary and alerts in one Telegram group. They only call out; nothing is opened to the internet |
 | `restart-if-needed` | Optional, with Telegram. See Data, below |
+| `home-music` | Reads names and covers from the files in `/srv/data/music` for the Music page and hands out the songs. It can't change your files and has no network |
 | `home-logs` | Shows those faults, and the system log, on the Monitors page. It only reads, has no network and can't see your media or `/opt` |
 
 ## Firewall

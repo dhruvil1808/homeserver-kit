@@ -115,6 +115,7 @@ Then test it. On a phone on the guest Wi-Fi, with mobile data and Tailscale off,
 ## The home page
 - **Edit** (or press and hold): move, resize, add and remove widgets. Clocks and weather have their own settings on the back: click them while editing. Each device keeps its own layout; Share and Use in the gear copy it to another one.
 - **Board:** notes, to-do lists, reminders that can repeat, and birthdays.
+- **Music** (`http://goto/music`): plays the songs in the `music` folder on any device, each with its own queue. New songs appear within a few minutes. Names and covers come from the files themselves.
 - **The gear:** look and background, refresh times, firewall, safe mode, restart, passwords, and the server's screen if it has one, which is dimmed to 20% from 23:00 to 06:00 until you change that. Changes to the server ask for the System password. Moving widgets, brightness and volume don't.
 - **Monitors** (System page, or `http://goto/uptime`): **Monitors** shows how much of the time each part worked, up to a year back, and what went wrong in plain words. **Log** shows the messages behind it, after the System password. Faults and the log go back 7 days. Passwords, keys and names of websites are taken out where the page recognises them.
 
@@ -127,9 +128,10 @@ Then test it. On a phone on the guest Wi-Fi, with mobile data and Tailscale off,
 ## Everyday use
 | To | Do |
 |---|---|
-| Add films or photos | Connect to `smb://SERVER_ADDRESS` (Mac) or `\\SERVER_ADDRESS` (Windows), then open Home |
+| Add films, photos or music | Connect to `smb://SERVER_ADDRESS` (Mac) or `\\SERVER_ADDRESS` (Windows), then open Home |
 | Change a setting | `./setup.sh`, then run the affected step again |
 | Change the System password | The gear, System. It asks for the server's login password |
+| Give Jellyfin the look of the home page | Copy all of `docs/jellyfin.css` into Jellyfin's Dashboard, Branding, Custom CSS. Empty the box to undo it |
 | Set a forgotten PIN again | `sudo home-password pin` |
 | Change the camera's password | On the camera first, then `sudo camera-secrets set` |
 | See what went wrong | `http://goto/uptime`, or `sudo home-diag report 24` |

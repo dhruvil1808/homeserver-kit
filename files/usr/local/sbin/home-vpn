@@ -143,7 +143,7 @@ class H(http.server.BaseHTTPRequestHandler):
         except OSError as e: print(what + ":", type(e).__name__, flush=True); return self.out(500, {"error": "That didn't save"})
         finally: lock.release()
         self.out(200, {"countries": countries(), "room": ROOM - len(countries())})
-class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
+class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True; request_queue_size = 64   # the usual 5 turned visitors away when several pages opened at once
 mend()
 if os.path.exists(SOCK): os.unlink(SOCK)
 os.umask(0o177); Srv(SOCK, H).serve_forever()

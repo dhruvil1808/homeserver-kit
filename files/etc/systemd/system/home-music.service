@@ -1,0 +1,33 @@
+[Unit]
+Description=Songs for the music page
+Before=docker.service
+[Service]
+# the songs can be read by this account only; the page gets them through this program
+User=@@OWNER@@
+#@if !DATA_DRIVE
+Environment=MUSIC_DRIVE=
+#@end
+ExecStart=/usr/local/sbin/home-music
+RuntimeDirectory=home-music
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=home-music
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=3
+Nice=5
+MemoryMax=300M
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/run/camera-secrets -/opt/apps
+[Install]
+WantedBy=multi-user.target

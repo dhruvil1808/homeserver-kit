@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.." || exit 1; . lib/common.sh; bad=0
 t(){ if [ "$2" = "$3" ]; then printf '  ok    %s\n' "$1"; else printf '  WRONG %s: expected %s, got %s\n' "$1" "$3" "${2:-nothing}"; bad=1; fi; }
 ip=$(get LAN_IP) ts=$(get TS_IP) host=$(get TS_HOST)
 page(){ curl -sL -m 15 -o /dev/null -w '%{http_code}' --resolve "$host:443:$ip" "https://$host$1"; }
-echo "Pages, over https"; for x in home system network uptime board movies/web/ adblocker/login.html; do t "/$x" "$(page "/$x")" 200; done
+echo "Pages, over https"; for x in home system network uptime board music movies/web/ adblocker/login.html; do t "/$x" "$(page "/$x")" 200; done
 t "certificate is trusted" "$(curl -s -o /dev/null -w '%{ssl_verify_result}' --resolve "$host:443:$ip" "https://$host/home")" 0
 if on SPEED; then t "/speedtest" "$(page /speedtest)" 200; t "speed test" "$(page /up/speed)" 200; fi
 if on CAMERA; then t "camera refuses without the password" "$(page /cam/stream.html)" 401; fi

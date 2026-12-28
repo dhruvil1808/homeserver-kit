@@ -95,6 +95,14 @@ def services():
         if none in bad and k != none and not k.startswith("service "): continue   # can't tell
         name = APP.get(k) or (k[8:].removesuffix(".service") if k.startswith("service ") else k)
         judge("app " + k, k in bad or k in units, lambda: (name + " stopped working", ["\U0001F5A5 A part of the server" if k in units else "\U0001F5A5 An app on the server"]), lambda: (name + " works again", []), delay=300, settle=120, quiet=N.night())
+    pages(r, bad | units, none in bad)
+PAGE = {"hub": ("goto", "The hub", "Its pages don\u2019t"), "movies": ("jellyfin", "Movies", "Its page doesn\u2019t"), "cams": ("go2rtc", "The camera player", "Its page doesn\u2019t"), "speed": ("service home-speed.service", "Speed test", "Its page doesn\u2019t")}
+def pages(r, stopped, blind):
+    """The app runs, but what people open doesn't answer (home-diag opens it every minute, with a second try). A stopped app has its own alert"""
+    for k, ms in (r.get("pages") or {}).items():
+        app, name, what = PAGE.get(k, (None, k, "Its page doesn\u2019t"))
+        if blind or app in stopped: continue
+        judge("page " + k, ms is None, lambda: (name + (" doesn\u2019t open"), [f"\U0001F5A5 The app runs, but {what[0].lower() + what[1:]} answer."]), lambda: (name + " opens again", []), delay=300, settle=120, quiet=N.night())
 def backups():
     b = N.load(BACKUP) or {}; now = time.time(); t = b.get("time", 0); old = now - t > 26 * 3600
     judge("backup", not b.get("ok") or old, lambda: ("The backup didn\u2019t work" if not b.get("ok") else "No backup last night", [f"\U0001F4BE The last good one is from {time.strftime('%A %d %B, %H:%M', time.localtime(t))}." if t else "\U0001F4BE There is no good backup yet."]), lambda: ("Backups work again", [f"\U0001F4BE {b.get('gb')} GB of {b.get('limit')} GB used"]), quiet=N.night())

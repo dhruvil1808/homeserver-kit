@@ -1,0 +1,105 @@
+/* Home server look for Jellyfin (hub theme "Matte"). Goes in Dashboard > Branding > Custom CSS. */
+@font-face{font-family:Inter;src:url(/fonts/inter.woff2) format("woff2");font-weight:100 900;font-display:swap}
+:root,[data-theme=dark]{
+--jf-palette-primary-main:#3fae78;--jf-palette-primary-light:#63c593;--jf-palette-primary-dark:#13865a;--jf-palette-primary-contrastText:#fff;
+--jf-palette-secondary-main:#3fae78;--jf-palette-secondary-light:#63c593;--jf-palette-secondary-dark:#13865a;--jf-palette-secondary-contrastText:#fff;
+--jf-palette-background-default:#0f1010;--jf-palette-background-paper:#1d1e1e;--jf-palette-AppBar-defaultBg:#0f1010;--jf-palette-AppBar-transparentBg:#0f1010b3;
+--jf-palette-text-primary:#f1f2f1;--jf-palette-text-secondary:#a9aeab;--jf-palette-divider:#2c2e2d;--jf-palette-error-main:#e5534b;--jf-palette-starIcon-main:#d9a441;
+--jf-palette-Button-inheritContainedBg:#303332;--jf-palette-Button-inheritContainedHoverBg:#3b3f3d;--jf-palette-Slider-primaryTrack:#303332;--jf-palette-LinearProgress-primaryBg:#303332;
+--jf-shape-borderRadius:12px;--jf-card-borderRadius:1rem}
+html,body,button,input,select,textarea,h1,h2,h3,.MuiTypography-root,.MuiButton-root,.MuiInputBase-root{font-family:Inter,"Noto Sans",sans-serif!important}
+h1,h2,h3,.sectionTitle{font-weight:700!important;letter-spacing:-.015em}
+.emby-input,.emby-textarea,.emby-select-withcolor{background:#303332!important;border:1px solid transparent!important;border-radius:.9rem!important;padding:.75em 1em!important}
+.emby-input:focus,.emby-textarea:focus,.emby-select-withcolor:focus{border-color:#3fae78!important}
+.raised{border-radius:9rem!important;font-weight:650!important}.button-submit{background:#13865a!important;color:#fff!important}
+.checkboxOutline{border-radius:.45rem!important}
+#loginPage .manualLoginForm,#loginPage .visualLoginForm,#loginPage .readOnlyContent{max-width:24rem!important;margin-left:auto!important;margin-right:auto!important}
+/* background: soft waves like the hub, behind pages without a film picture */
+.backgroundContainer{background:#0f1010 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1600 1000' preserveAspectRatio='none'%3E%3Cpath d='M0 480C400 430 800 560 1600 400V1000H0z' fill='%23161817'/%3E%3Cpath d='M0 640C500 700 900 560 1600 690V1000H0z' fill='%231a1c1b'/%3E%3Cpath d='M0 840C500 740 1000 900 1600 800V1000H0z' fill='%23121313'/%3E%3C/svg%3E") center/100% 100% no-repeat}
+.backgroundContainer.withBackdrop{background:#0f1010d9}
+h1,h2,h3,.sectionTitle,.itemName{color:#f1f2f1!important}
+/* top bar */
+.MuiAppBar-root .MuiButton-root:not(.MuiButtonGroup-grouped){border-radius:9rem;padding-left:.9rem;padding-right:.9rem}.MuiAppBar-root .MuiButton-text:hover{background:#303332}
+/* posters */
+.cardScalable,.cardOverlayContainer{border-radius:1rem!important}.cardOverlayContainer{background:#0f101099!important}
+.cardText-first{font-weight:650;color:#f1f2f1}.cardText-secondary{color:#a9aeab}
+@media(hover:hover){.card-hoverable .cardScalable{transition:transform .25s cubic-bezier(.2,.8,.2,1)}.card-hoverable:hover .cardScalable{transform:scale(1.03)}}
+.cardOverlayFab-primary{background:#13865a!important;color:#fff!important}
+.itemProgressBar{border-radius:9rem;overflow:hidden;background:#303332!important;height:.32rem!important;margin:0 .6rem .5rem!important}.itemProgressBarForeground{background:#3fae78!important;border-radius:9rem}
+.countIndicator,.playedIndicator{background:#13865a!important;color:#fff!important}
+/* film and show page */
+.detailRibbon{background:none!important}
+.layout-desktop .detailRibbon::before{content:"";position:absolute;left:0;right:0;bottom:0;height:18rem;max-height:30vh;z-index:-1;pointer-events:none;background:linear-gradient(transparent,#0f1010b8 55%,#0f1010)}
+.layout-mobile .itemBackdrop{-webkit-mask-image:linear-gradient(#000 55%,transparent);mask-image:linear-gradient(#000 55%,transparent)}
+h1.itemName{font-size:clamp(1.5rem,2.6vw,2.4rem)!important}
+.mainDetailButtons{gap:.5rem}
+.detailButton{background:#303332!important;border-radius:9rem!important;width:2.9rem;height:2.9rem;padding:0!important;flex:none}
+@media(hover:hover){.detailButton:hover{background:#3b3f3d!important;color:#f1f2f1!important}}
+.detailButton.btnPlay{background:#13865a!important;color:#fff!important;width:auto;padding:0 1.35rem 0 1rem!important}
+.btnPlay .detailButton-content{flex-direction:row;gap:.35rem}.btnPlay .detailButton-content::after{content:"Play";font-weight:650}
+.mediaInfoOfficialRating{border-radius:.45rem!important}
+.itemName.originalTitle,h4.itemName{font-size:1rem!important;color:#a9aeab!important;font-weight:500!important}
+.detailTrackSelect[disabled]{background:none!important;border:0!important;padding:0!important}
+/* settings and other lists, as one card */
+#myPreferencesMenuPage .verticalSection>a{background:#1d1e1e;border:1px solid #2c2e2d!important;border-bottom-width:0!important}
+#myPreferencesMenuPage .verticalSection>h2+a{border-radius:1.4rem 1.4rem 0 0}
+#myPreferencesMenuPage .verticalSection>a:last-of-type{border-radius:0 0 1.4rem 1.4rem;border-bottom-width:1px!important}
+/* search */
+.searchSuggestionsList{display:flex;flex-wrap:wrap;justify-content:center;gap:.6rem;max-width:56rem;margin:0 auto}
+.searchSuggestionsList .button-link{background:#1d1e1e;border:1px solid #2c2e2d;border-radius:9rem;color:#f1f2f1!important;font-weight:550}
+.searchfields-txtSearch{border-radius:9rem!important}
+/* menus and windows */
+.MuiMenu-paper,.MuiPopover-paper,.dialog,.actionSheet{border-radius:1.2rem!important}
+.MuiButton-containedPrimary{background:#13865a!important;color:#fff!important}
+/* the last blue parts: player sliders, dashboard */
+:root,[data-theme=dark]{--jf-palette-primary-mainChannel:63 174 120;--jf-palette-primary-lightChannel:99 197 147;--jf-palette-primary-darkChannel:19 134 90;--jf-palette-secondary-mainChannel:63 174 120;--jf-palette-info-main:#13865a;--jf-palette-info-contrastText:#fff}
+.mdl-slider::-webkit-slider-thumb{background:#3fae78!important}.mdl-slider::-moz-range-thumb{background:#3fae78!important}.mdl-slider-background-lower{background-color:#3fae78!important}
+.MuiAvatar-root{background-color:#13865a}
+.MuiCard-root,.MuiPaper-outlined{border-radius:1.2rem!important}
+.MuiAppBar-root+* .MuiTypography-root,.MuiAppBar-root .MuiButton-textInherit{font-weight:600}
+/* ---- detailed styling ---- */
+/* film and show page: big picture, story first, labels for genres, round cast */
+.layout-desktop .itemBackdrop{height:50vh}
+.detailSection{display:flex;flex-direction:column}.detailSection>*{min-width:0}.detailSectionContent{order:1}.trackSelections{order:2;margin:.4rem 0 1rem!important}.itemDetailsGroup{order:3}
+.tagline{font-size:1.15rem!important;color:#a9aeab!important;font-weight:550!important;margin:.2rem 0 .7rem!important}
+.overview{font-size:1.06rem;line-height:1.6;max-width:52rem;color:#e3e5e3}
+.itemTags,.itemExternalLinks{font-size:.82rem;color:#8f9592;max-width:52rem;line-height:1.7}.itemTags a,.itemExternalLinks a{color:#a9aeab!important;font-weight:450!important}
+.detailSection>.itemDetailsGroup{display:contents}.itemDetailsGroup>div{order:3}.itemDetailsGroup a{font-weight:500!important}
+.itemDetailsGroup>div:has(a[href*="genreId"]){order:0;margin:0 0 .9rem}.itemDetailsGroup>div:has(a[href*="genreId"]) .label{display:none}
+.itemDetailsGroup>div:has(a[href*="genreId"]) .focuscontainer-x{display:flex;flex-wrap:wrap;gap:.5rem;font-size:0}
+.itemDetailsGroup a[href*="genreId"]{font-size:.92rem!important;background:#303332;color:#f1f2f1!important;padding:.4rem .95rem!important;border-radius:9rem;font-weight:600!important}
+.personCard{width:10rem!important}.personCard .cardPadder{padding-bottom:100%!important}.personCard :is(.cardScalable,.cardPadder,.cardImageContainer,.cardOverlayContainer){border-radius:50%!important}
+.personCard .cardImageContainer{background-position:center 18%}.personCard .cardOverlayButton-br{right:0;left:0;bottom:.4rem;justify-content:center}
+/* home: small library tiles, large Continue Watching */
+.homeSectionsContainer .verticalSection:has(.card[data-type=CollectionFolder]) .card{width:14.5rem!important}
+.homeSectionsContainer .verticalSection:has(.card[data-type=CollectionFolder]) .cardText{display:none}
+.homeSectionsContainer .verticalSection:has(.card[data-positionticks]) .card{width:min(27rem,80vw)!important}
+.homeSectionsContainer .verticalSection:has(.card[data-positionticks]) .cardText{text-align:left!important;padding-left:.35rem}
+.homeSectionsContainer .verticalSection:has(.card[data-positionticks]) .cardText-first{font-size:1.08rem;padding-top:.55rem}
+.homeSectionsContainer .sectionTitle{font-size:1.45rem!important}
+.cardScalable{box-shadow:0 .5rem 1.4rem #0006}
+/* episodes: one card each */
+.itemDetailPage .listItem:has(.listItemImage-large){background:#1d1e1e;border:1px solid #2c2e2d!important;border-radius:1.4rem!important;margin:0 0 .8rem;padding:.8rem!important;transition:background .2s}
+@media(hover:hover){.itemDetailPage .listItem:has(.listItemImage-large):hover{background:#262827}}
+.itemDetailPage .listItemImage-large{width:clamp(8.5rem,22vw,17rem);height:auto;aspect-ratio:16/9;border-radius:1rem;overflow:hidden;margin-right:1.1rem!important}
+.itemDetailPage .listItemBodyText:first-child{font-size:1.1rem;font-weight:650;color:#f1f2f1}.itemDetailPage .listItem-overview{color:#a9aeab;line-height:1.5}
+.listItemImageButton{background:#0f1010a6!important;color:#fff!important}.listItemImageButton:hover{background:#13865a!important;color:#fff!important}
+/* player: floating bar */
+.videoOsdBottom{background:none!important}
+.osdControls{max-width:66rem;margin:0 auto 1.6rem;padding:.9rem 1.4rem .7rem!important;background:#1a1b1bd1;-webkit-backdrop-filter:blur(26px) saturate(1.4);backdrop-filter:blur(26px) saturate(1.4);border:1px solid #ffffff1f;border-radius:1.8rem;box-shadow:0 1rem 3rem #0008}
+.osdTitle{font-size:1.1rem!important;font-weight:650!important}.osdTextContainer{font-variant-numeric:tabular-nums}
+.videoOsdBottom .buttons .paper-icon-button-light{border-radius:50%}
+.videoOsdBottom .btnPause{background:#13865a!important;color:#fff!important;width:3.4rem;height:3.4rem;padding:0!important;margin:0 .5rem!important;display:inline-flex;align-items:center;justify-content:center;vertical-align:middle}
+.iconOsd{background:#1a1b1bd9!important;border-radius:1.4rem!important}.iconOsdProgressInner{background:#3fae78!important}
+/* top bar and phone menu */
+.MuiAppBar-root a.MuiButton-textPrimary{background:#13865a;color:#fff}
+.MuiDrawer-paperAnchorLeft .MuiListItemButton-root{border-radius:9rem;margin:.1rem .6rem}.MuiDrawer-paperAnchorLeft .MuiListItemButton-root.Mui-selected{background:#13865a!important;color:#fff}.MuiDrawer-paperAnchorLeft .Mui-selected .MuiListItemIcon-root{color:#fff}
+.MuiDrawer-modal .MuiDrawer-paperAnchorLeft{background:#1a1b1b;border-radius:0 1.6rem 1.6rem 0}.MuiDrawer-paperAnchorLeft .MuiListSubheader-root{background:none;color:#8f9592;font-weight:650}
+/* menus */
+.MuiMenu-paper,.MuiPopover-paper,.actionSheet,.dialog{background:#1d1e1e!important;border:1px solid #2c2e2d!important;box-shadow:0 1.2rem 3.5rem #000a!important}
+.MuiMenu-paper .MuiMenuItem-root,.actionSheetMenuItem{border-radius:.8rem!important;margin:.1rem .4rem!important;width:calc(100% - .8rem)!important}@media(hover:hover){.MuiMenu-paper .MuiMenuItem-root:hover,.actionSheetMenuItem:hover{background:#303332!important}}
+/* dashboard and placeholder tiles */
+.defaultCardBackground1{background-color:#1f4a38!important}.defaultCardBackground2{background-color:#2b3b34!important}.defaultCardBackground3{background-color:#13694a!important}.defaultCardBackground4{background-color:#34403a!important}.defaultCardBackground5{background-color:#245a44!important}
+@media(max-width:50em){.osdControls{margin:0 .7rem 1rem;padding:.7rem .8rem .5rem!important}}
+.MuiAppBar-root:not(:has(.videoOsd-appBar)):not(.videoOsd-appBar){background-image:none!important;-webkit-backdrop-filter:blur(20px) saturate(1.4);backdrop-filter:blur(20px) saturate(1.4)}
+:root,[data-theme=dark]{--jf-palette-AppBar-defaultBg:#0f1010b8}

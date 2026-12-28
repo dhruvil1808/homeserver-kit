@@ -1,0 +1,120 @@
+#!/usr/bin/python3 -I
+"""The song list, covers and song files for the music page (goto/music). Only reads the music folder; it has no way to change it.
+Listens on a private socket that only the goto (Caddy) container can reach. Looks for new songs every minute. Covers are kept in /var/lib/home-music/art, taken from the songs themselves."""
+import hashlib, http.server, io, json, os, re, socketserver, sys, threading, time, urllib.parse
+from mutagen import File
+from mutagen.mp4 import MP4
+from PIL import Image
+E = os.environ.get; DIR = E("MUSIC_DIR", "/srv/data/music"); DRIVE = E("MUSIC_DRIVE", "/srv/data"); STATE = E("MUSIC_STATE", "/var/lib/home-music"); SOCK = E("MUSIC_SOCK", "/run/home-music/api.sock"); ART = STATE + "/art"
+KIND = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".flac": "audio/flac", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav"}
+Image.MAX_IMAGE_PIXELS = 40_000_000
+songs = {}; seen = {}; view = {"list": b'{"songs":[],"state":"reading"}'}
+
+def cover(data):
+    """Two sizes, named after the picture, so an album's songs share one"""
+    if not data: return ""
+    k = hashlib.sha256(data).hexdigest()[:16]
+    if all(os.path.exists(f"{ART}/{k}-{s}.jpg") for s in "sl"): return k
+    try:
+        im = Image.open(io.BytesIO(data)); im.load(); im = im.convert("RGB"); n = min(im.size); x, y = (im.width - n) // 2, (im.height - n) // 2; im = im.crop((x, y, x + n, y + n))
+        for s, px in (("l", 640), ("s", 128)):
+            c = im.copy(); c.thumbnail((px, px)); t = f"{ART}/{k}-{s}.tmp"; c.save(t, "JPEG", quality=84); os.replace(t, f"{ART}/{k}-{s}.jpg")
+        return k
+    except Exception as e: print("A cover could not be read:", type(e).__name__, flush=True); return ""
+def read(p, name):
+    """Title and artists come from the song's own details, or from a name like 'Artist - Title'"""
+    f = File(p); g = {}; pic = None
+    if f is None: raise ValueError("not a song")
+    t = f.tags
+    if isinstance(f, MP4):
+        t = t or {}; g = {k: str((t.get(a) or [""])[0]) for k, a in (("t", "\xa9nam"), ("a", "\xa9ART"), ("l", "\xa9alb"), ("y", "\xa9day"))}; pic = bytes(t["covr"][0]) if t.get("covr") else None
+    elif hasattr(t, "getall"):
+        g = {k: str(t[a].text[0]) if a in t and t[a].text else "" for k, a in (("t", "TIT2"), ("a", "TPE1"), ("l", "TALB"), ("y", "TDRC"))}; pics = t.getall("APIC"); pic = pics[0].data if pics else None
+    elif t is not None:
+        g = {k: (t.get(a) or [""])[0] for k, a in (("t", "title"), ("a", "artist"), ("l", "album"), ("y", "date"))}
+    if getattr(f, "pictures", None): pic = f.pictures[0].data
+    stem = os.path.splitext(name)[0]; left, dash, right = stem.partition(" - ")
+    return {"t": (g.get("t") or (right if dash else stem)).strip()[:200], "a": [x.strip()[:100] for x in re.split(r"[;\0]", g.get("a") or (left if dash else "")) if x.strip()][:12], "l": (g.get("l") or "").strip()[:200], "y": (g.get("y") or "")[:4], "d": round(getattr(f.info, "length", 0) or 0), "c": cover(pic)}
+def scan():
+    if DRIVE and not os.path.ismount(DRIVE): view["list"] = b'{"songs":[],"state":"drive"}'; songs.clear(); return
+    try: names = [e for e in os.scandir(DIR) if not e.name.startswith(".") and e.is_file(follow_symlinks=False) and os.path.splitext(e.name)[1].lower() in KIND]
+    except OSError: view["list"] = b'{"songs":[],"state":"drive"}'; songs.clear(); return
+    new = {}; now = time.time()
+    for e in names:
+        try:
+            s = e.stat(follow_symlinks=False); key = (s.st_mtime_ns, s.st_size); had = seen.get(e.name)
+            if not had or had[0] != key:
+                if now - s.st_mtime < 15 and now - s.st_ctime < 15: continue   # still being copied: next round
+                had = seen[e.name] = (key, read(e.path, e.name))
+            if had[1]: new[hashlib.sha256(e.name.encode("utf-8", "surrogateescape")).hexdigest()[:16]] = (e.path, had[1], s.st_size, s.st_mtime_ns)
+        except Exception as x:
+            seen[e.name] = (key, None) if isinstance(x, ValueError) or "mutagen" in type(x).__module__ else ((0, 0), None); print("Left out:", e.name.encode("ascii", "replace").decode(), type(x).__name__, flush=True)
+    here = {e.name for e in names}
+    for n in [n for n in seen if n not in here]: del seen[n]
+    for k in [k for k in songs if k not in new]: songs.pop(k, None)
+    songs.update(new); l = sorted(({"id": k, **v[1]} for k, v in new.items()), key=lambda s: (s["t"].casefold(), s["a"]))
+    view["list"] = json.dumps({"songs": l, "state": "ok"}, ensure_ascii=False, separators=(",", ":")).encode()
+    used = {v[1]["c"] for v in new.values()}
+    for f in os.listdir(ART):
+        if f.split("-")[0] not in used: os.unlink(f"{ART}/{f}")
+def clock():
+    while True:
+        try: scan()
+        except Exception as e: print("Reading the folder failed:", type(e).__name__, e, flush=True)
+        time.sleep(float(E("MUSIC_EVERY", "60")))
+
+def span(h, n):
+    """(first, last) for a Range header, None for the whole file, False if it can't be given"""
+    m = re.fullmatch(r"bytes=(\d*)-(\d*)", h or "")
+    if not m or m[1] == m[2] == "": return None
+    if m[1] == "": a, b = max(0, n - int(m[2])), n - 1
+    else: a, b = int(m[1]), min(int(m[2]) if m[2] else n - 1, n - 1)
+    return (a, b) if a <= b and a < n else False
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"; timeout = 90
+    def address_string(self): return "goto"
+    def log_message(self, *a): pass
+    def head(self, code, kind, n, **more):
+        self.send_response(code); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(n)); self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in more.items(): self.send_header(k.replace("_", "-"), v)
+        self.end_headers()
+    def out(self, code, b, kind="application/json", **more):
+        self.head(code, kind, len(b), **more)
+        if self.command != "HEAD": self.wfile.write(b)
+    def none(self): self.out(404, b'{"error":"Not found"}')
+    def do_GET(self):
+        try: self.answer()
+        except OSError: self.close_connection = True   # the page was closed, or went on to the next song
+    do_HEAD = do_GET
+    def answer(self):
+        p = urllib.parse.urlsplit(self.path).path
+        if p == "/health": return self.out(200, b'{"ok":true}')
+        if p == "/list": return self.out(200, view["list"], Cache_Control="no-store")
+        m = re.fullmatch(r"/art/([0-9a-f]{16})-([sl])", p)
+        if m:
+            try: b = open(f"{ART}/{m[1]}-{m[2]}.jpg", "rb").read()
+            except FileNotFoundError: return self.none()
+            return self.out(200, b, "image/jpeg", Cache_Control="private, max-age=31536000, immutable")
+        m = re.fullmatch(r"/file/([0-9a-f]{16})", p); s = m and songs.get(m[1])
+        if not s: return self.none()
+        try: f = open(os.open(s[0], os.O_RDONLY | os.O_NOFOLLOW), "rb")
+        except OSError: return self.none()
+        with f:
+            st = os.fstat(f.fileno()); n = st.st_size; tag = f'"{st.st_mtime_ns:x}-{n:x}"'; more = {"Accept_Ranges": "bytes", "ETag": tag, "Cache_Control": "private, max-age=3600"}; kind = KIND[os.path.splitext(s[0])[1].lower()]
+            if self.headers.get("If-None-Match") == tag: self.send_response(304); self.send_header("ETag", tag); self.end_headers(); return
+            r = span(self.headers.get("Range"), n) if self.headers.get("If-Range", tag) == tag else None
+            if r is False: return self.out(416, b"", kind, Content_Range=f"bytes */{n}")
+            a, b = r or (0, n - 1)
+            if r: more["Content_Range"] = f"bytes {a}-{b}/{n}"
+            self.head(206 if r else 200, kind, b - a + 1, **more)
+            if self.command == "HEAD": return
+            f.seek(a); left = b - a + 1
+            while left:
+                d = f.read(min(131072, left))
+                if not d: self.close_connection = True; return
+                self.wfile.write(d); left -= len(d)
+class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True; request_queue_size = 64
+if __name__ == "__main__":
+    os.umask(0o077); os.makedirs(ART, exist_ok=True)
+    if os.path.exists(SOCK): os.unlink(SOCK)
+    threading.Thread(target=clock, daemon=True).start(); Srv(SOCK, H).serve_forever()

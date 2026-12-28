@@ -19,15 +19,15 @@ def things():
 #@end
     return l
 def judge(r, mem):
-    """{thing: (minutes up, minutes down, ms or None)} for one record of home-diag, which is one minute"""
-    o = {}
+    """{thing: (minutes up, minutes down, ms or None, is it up now)} for one record of home-diag, which is one minute"""
+    o = {}; far = r.get("away") or {}; pages = r.get("pages") or {}
     for k, p in r.get("ping", {}).items():
         if k == "internet" and r.get("safe"): continue   # safe mode cuts it on purpose
-        o[k] = (0, 1, None) if p is None or p[0] >= 50 else (1, 0, p[1])
+        lost = p is None or p[0] >= 50; d = min(1, far[k] / 60) if k in far else int(lost); o[k] = (1 - d, d, None if lost else p[1], not lost)   # away: seconds since the record before
     if r.get("dns"):   # asked every 5 minutes while it works, every minute while it doesn't
-        ms = r["dns"].get("adguard"); gap = max(1, min(5, round((r["t"] - mem.get("dns", r["t"] - 300)) / 60))); mem["dns"] = r["t"]; o["ads"] = (0, 1, None) if ms is None else (gap, 0, ms)
+        ms = r["dns"].get("adguard"); gap = max(1, min(5, round((r["t"] - mem.get("dns", r["t"] - 300)) / 60))); mem["dns"] = r["t"]; o["ads"] = (0, 1, None, False) if ms is None else (gap, 0, ms, True)
     bad = (r.get("apps_bad") or []) + (r.get("units_bad") or []); none = "docker not answering" in bad
-    for k, (_, box) in APPS.items(): down = none and not box.endswith(".service") or any(b == box or b.endswith("_" + box) for b in bad); o[k] = (0 if down else 1, 1 if down else 0, None)
+    for k, (_, box) in APPS.items(): down = none and not box.endswith(".service") or any(b == box or b.endswith("_" + box) for b in bad) or k in pages and pages[k] is None; o[k] = (0 if down else 1, 1 if down else 0, None, not down)
     return o
 def add(db, k, t, up, down, ms):
     db.execute("insert into half values(?,?,?,?,?,?) on conflict(thing,h) do update set up=up+excluded.up,down=down+excluded.down,ms=ms+excluded.ms,n=n+excluded.n", (k, int(t // HALF), up, down, ms or 0, 0 if ms is None else 1))
@@ -43,7 +43,7 @@ def collect(db, now):
             except (ValueError, KeyError, TypeError): continue
             if t <= last: continue
             o = judge(r, mem); last = mem["last"] = t; latest = (t, {**(latest[1] if latest else {}), **o})
-            for k, (up, down, ms) in o.items(): add(db, k, t, up, down, ms)
+            for k, (up, down, ms, _) in o.items(): add(db, k, t, up, down, ms)
     if now - mem.get("backup", 0) >= 55:
         try: b = json.load(open(BACKUP)); ok = bool(b.get("ok")) and now - b.get("time", 0) < 30 * 3600
         except (OSError, ValueError): ok = False
@@ -65,13 +65,13 @@ def write(db, now, latest):
             down, ms, U, W = [], [], 0, 0
             for a, b in c:
                 l = [R[x] for x in range(a, b) if x in R] if b - a < 60 else [q for x, q in R.items() if a <= x < b]
-                u, w, s, n = (sum(q[i] for q in l) for i in range(4)); U += u; W += w; down.append(None if not l or u + w == 0 else round(w)); ms.append(round(s / n, 1) if n else None)
-            T["v"][v] = {"down": down, "pct": None if U + W == 0 else (100 * U / (U + W)), "min": round(W), **({"ms": ms} if any(x is not None for x in ms) else {})}
+                u, w, s, n = (sum(q[i] for q in l) for i in range(4)); U += u; W += w; down.append(None if not l or u + w == 0 else round(w, 1) or (.1 if w else 0)); ms.append(round(s / n, 1) if n else None)
+            T["v"][v] = {"down": down, "pct": None if U + W == 0 else (100 * U / (U + W)), "min": round(W, 1), **({"ms": ms} if any(x is not None for x in ms) else {})}
             if T["v"][v]["pct"] is not None: p = T["v"][v]["pct"]; T["v"][v]["pct"] = 100 if p == 100 else min(99.99, round(p, 2))   # never rounded up to 100
         out["things"].append(T)
     # as it is now, from the newest records; the ad blocker isn't asked every minute
     st = db.execute("select v from now").fetchone(); st = json.loads(st[0]) if st else {}
-    if latest: st.update({k: [bool(o[0]), o[2]] for k, o in latest[1].items()}); st["t"] = latest[0]
+    if latest: st.update({k: [o[3], o[2]] for k, o in latest[1].items()}); st["t"] = latest[0]
     b = rows.get("backup", {}).get(int(now // HALF))
     if b: st["backup"] = [b[1] == 0, None]
     db.execute("delete from now"); db.execute("insert into now values(?)", (json.dumps(st),))

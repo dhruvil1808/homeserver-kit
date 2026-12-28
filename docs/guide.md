@@ -36,6 +36,9 @@ Using an AI agent? Start it here and say: *"Read AGENTS.md and set up this serve
 `./setup.sh` asks about your home and suggests answers. Run it again whenever something changes, then run the steps it affects.
 
 - **Hardware addresses** of Wi-Fi units or the camera look like `aa:bb:cc:dd:ee:ff`. Your router's device list shows them.
+- **Printer:** needs a network printer that supports AirPrint. Reserve its address in the router if you can; the server finds it by its hardware address either way.
+- **Games:** downloads the free emulator EmulatorJS, 5 MB, and checks every file. You add games you own to the `games` folder.
+- **Decos, router:** only for TP-Link Decos and the DZS H660GM-A fibre router. The server signs in with the owner's password and only reads. It keeps that password locked by the computer's security chip, or without one in a file only the administrator can read. Signing in may sign you out of the device's own app or page.
 - **Speed test:** yes means you accept the terms of Ookla's program ([licence](https://www.speedtest.net/about/eula), [privacy](https://www.speedtest.net/about/privacy)). Each test uses the line at full speed for some seconds, about 0.8 GB at 300 Mbps, so 95 GB a month. If your internet has a limit, say no or test less often in the gear.
 - **Camera path:** the default suits Hikvision. For other makes, search for the model name and "RTSP URL". Give the camera a separate user for the server that may only watch, with its own password.
 
@@ -116,6 +119,9 @@ Then test it. On a phone on the guest Wi-Fi, with mobile data and Tailscale off,
 - **Edit** (or press and hold): move, resize, add and remove widgets. Clocks and weather have their own settings on the back: click them while editing. Each device keeps its own layout; Share and Use in the gear copy it to another one.
 - **Board:** notes, to-do lists, reminders that can repeat, and birthdays.
 - **Music** (`http://goto/music`): plays the songs in the `music` folder on any device, each with its own queue. New songs appear within a few minutes. Names and covers come from the files themselves.
+- **Print & Scan** (`http://goto/print`, optional): prints PDFs and photos, and scans to PDF or pictures. Everyone who can open the home page can print. Nothing is kept on the server.
+- **Games** (`http://goto/games`, optional): Game Boy, GBA and DS games from the `games` folder of the shared files. Pick who is playing; saves are kept on the server for each player and continue on another device.
+- **Passwords** (`http://goto/passwords`, also in the gear): changes the System password, the shared files' password, and the ones the server uses for the camera, Decos and router. It tries a new device password first, and keeps the old one if the device refuses. Change it on the device before you change it here.
 - **The gear:** look and background, refresh times, firewall, safe mode, restart, passwords, and the server's screen if it has one, which is dimmed to 20% from 23:00 to 06:00 until you change that. Changes to the server ask for the System password. Moving widgets, brightness and volume don't.
 - **Monitors** (System page, or `http://goto/uptime`): **Monitors** shows how much of the time each part worked, up to a year back, and what went wrong in plain words. **Log** shows the messages behind it, after the System password. Faults and the log go back 7 days. Passwords, keys and names of websites are taken out where the page recognises them.
 
@@ -130,13 +136,13 @@ Then test it. On a phone on the guest Wi-Fi, with mobile data and Tailscale off,
 |---|---|
 | Add films, photos or music | Connect to `smb://SERVER_ADDRESS` (Mac) or `\\SERVER_ADDRESS` (Windows), then open Home |
 | Change a setting | `./setup.sh`, then run the affected step again |
-| Change the System password | The gear, System. It asks for the server's login password |
+| Change the System password | `http://goto/passwords`. It asks for the server's login password |
 | Give Jellyfin the look of the home page | Copy all of `docs/jellyfin.css` into Jellyfin's Dashboard, Branding, Custom CSS. Empty the box to undo it |
 | Set a forgotten PIN again | `sudo home-password pin` |
-| Change the camera's password | On the camera first, then `sudo camera-secrets set` |
+| Change the camera's password | On the camera first, then `http://goto/passwords` |
 | See what went wrong | `http://goto/uptime`, or `sudo home-diag report 24` |
 | Add or remove a VPN country | VPN page, Edit |
-| Update the kit | `git pull`, `./setup.sh` for new questions, then `sudo ./install.sh run` for `files`, `apps`, `hub`, `speed`, `camera`, `vpn`, `upkeep`, `telegram`, `firewall`, `display` and `failover`, if you use them. After `vpn`, the exit node in Tailscale is called `vpn` |
+| Update the kit | `git pull`, `./setup.sh` for new questions, then `sudo ./install.sh run` for `files`, `apps`, `hub`, `speed`, `camera`, `printer`, `games`, `readers`, `vpn`, `upkeep`, `telegram`, `firewall`, `display` and `failover`, if you use them. After `vpn`, the exit node in Tailscale is called `vpn` |
 | Stop the Telegram messages | `sudo home-notify telegram off` |
 | Restore a backup | Read `/srv/data/.system-backup/HOW-TO-RESTORE.txt` |
 

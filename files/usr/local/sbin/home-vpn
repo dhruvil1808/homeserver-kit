@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Lets http://goto/vpn switch the country and add or remove countries (WireGuard files) of any VPN service.
 Each file is countries/<service>--<country>.conf, such as surfshark--japan.conf. One is used at a time. Listens on a private socket that only the goto container can reach."""
-import http.client, http.server, ipaddress, json, os, re, socket, socketserver, subprocess, threading, time
+import http.client, http.server, ipaddress, json, os, re, socket, socketserver, sys, subprocess, threading, time
 B = "/opt/apps/proton"; SOCK = "/run/home-vpn/api.sock"; HOSTS = {"goto", "@@TS_HOST@@", "goto.internal", "@@LAN_IP@@", "@@NAME@@", "@@TS_IP@@"}
 lock = threading.Lock(); S = {"switching": None, "error": None, "seen": None, "at": 0}
 def run(*a, t=15):
@@ -144,6 +144,7 @@ class H(http.server.BaseHTTPRequestHandler):
         finally: lock.release()
         self.out(200, {"countries": countries(), "room": ROOM - len(countries())})
 class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True; request_queue_size = 64   # the usual 5 turned visitors away when several pages opened at once
+Srv.handle_error = lambda s, *a: None if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)) else socketserver.BaseServer.handle_error(s, *a)   # a page closed before its answer came is no fault
 mend()
 if os.path.exists(SOCK): os.unlink(SOCK)
 os.umask(0o177); Srv(SOCK, H).serve_forever()

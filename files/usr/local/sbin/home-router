@@ -1,0 +1,160 @@
+#!/usr/bin/python3 -I
+"""Which devices are on a DZS H660GM-A fibre router's own Wi-Fi. Signs in with the owner's password and only reads: SEE is the complete list of
+what it can ask for, always as GET; the only other requests are signing in and out. The connection is encrypted, and the router is recognised by its
+certificate before anything is sent. The router locks after 5 wrong passwords, so one refusal ends the service until a new password is saved.
+  goto/passwords            saves the user name and password (sudo home-router set does the same)
+  sudo home-router trust    learns the router's certificate again, after a new or reset router (/etc/home-router.json)
+  home-router run           what the service does: reads every 5 minutes and writes /run/home-router/router.json for the Network page and Monitors (names, no addresses),
+                            and seen.json with addresses, which only home-watch can read; every minute while the internet is down
+  sudo home-router check [fields]   reads once and prints only numbers (and the names of the fields)
+They are only in /etc/router-password.cred (locked by the computer's security chip if it has one) and in memory. Nothing here prints them."""
+import getpass, hashlib, http.client, json, os, re, ssl, subprocess, sys, time
+E = os.environ.get; CONF = E("ROUTER_CONF", "/etc/home-map.json"); CRED = E("ROUTER_CRED", "/etc/router-password.cred"); HOST = E("ROUTER_HOST"); OUT = E("ROUTER_OUT", "/run/home-router/router.json"); PIN = E("ROUTER_PIN", "/etc/home-router.json"); NET = E("ROUTER_NET", "/run/home-map/network.json"); EVERY = 300
+SEE = {"WLANAssociatedDevice": "StatusPage-CurrentWirelessUser", "DhcpLease": "StatusPage-DHCPLease", "PonPortStatus": "StatusPage-DeviceInfo"}
+class Wrong(Exception): "the router refused the user name or password"
+class Away(Exception): "no answer, or not as expected"
+class Odd(Away): "refused for a reason we don't know; twice in a row counts as Wrong, so the router never locks"
+plain = lambda m: re.sub(r"[^0-9a-f]", "", str(m).lower())
+def conf(): return json.load(open(CONF))
+def https():
+    x = ssl.create_default_context(); x.check_hostname = False; x.verify_mode = ssl.CERT_NONE   # it signs its own certificate, so this is compared with PIN instead
+    return http.client.HTTPSConnection(HOST or conf()["router"], timeout=20, context=x)
+def pin():
+    try: return json.load(open(PIN))["certificate"]
+    except (OSError, ValueError, KeyError, TypeError): return None
+def trust(again):
+    if pin() and not again: return False
+    c = https()
+    try: c.connect(); n = hashlib.sha256(c.sock.getpeercert(True)).hexdigest()
+    except OSError: raise Away("the router doesn't answer") from None
+    finally: c.close()
+    if n == pin(): return False
+    with open(PIN + ".new", "w") as f: json.dump({"certificate": n}, f)
+    os.chmod(PIN + ".new", 0o644); os.replace(PIN + ".new", PIN); return True
+class Router:
+    """One signed-in visit: with Router(user, password) as r: r.see("DhcpLease")"""
+    def __init__(self, user, pw): self.user = user; self.pw = pw; self.token = None; self.pin = pin()
+    def _ask(self, method, path, body=None):
+        c = https()
+        try:
+            c.connect()
+            if not self.pin or hashlib.sha256(c.sock.getpeercert(True)).hexdigest() != self.pin: raise Away("another certificate than before. If the router is new or was reset: sudo home-router trust")
+            c.request(method, path, body and json.dumps(body), {"Content-Type": "application/json", **({"Authorization": "Bearer " + self.token} if self.token else {})}); return json.loads(c.getresponse().read(4_000_000))
+        except (OSError, http.client.HTTPException, ValueError) as x: raise Away(type(x).__name__) from None
+        finally: c.close()
+    def __enter__(self):
+        info = self._ask("GET", "/dm/sys/?cmd=Login"); d = (info.get("Login") or {}).get("data") if isinstance(info, dict) else None
+        if not isinstance(d, dict): raise Away("no sign-in as expected")
+        if d.get("value") or d.get("mode") == "captcha": raise Away("the router asks for a captcha right now")
+        if d.get("encodeEnable") not in (False, None, "", 0, "0", "false"): raise Away("the router wants the password in another form now")
+        a = self._ask("POST", "/dm/sys/?cmd=Login", {"Login": {"data": {"username": self.user, "password": self.pw, "captcha": ""}}}); a = (a.get("Login") if isinstance(a, dict) else None) or {}
+        try: self.token = str(a["data"]["login"]["authenticatedToken"])
+        except (KeyError, TypeError): pass
+        if self.token and re.fullmatch(r"[\x21-\x7e]+", self.token): return self
+        self.token = None; e = a.get("error") if isinstance(a.get("error"), dict) else {}; n = str(e.get("code"))
+        if n == "9898": raise Away("too many people are signed in to the router")
+        if n == "9897": raise Wrong("locked for a while")
+        if n in ("9895", "9896") or a.get("status_code") == 401: raise Wrong(f"answer {n[:12]}")
+        raise Odd(f"sign-in answer {n[:12]}")
+    def __exit__(self, *x):
+        try: self._ask("GET", "/dm/sys/?cmd=Logout")
+        except Away: pass
+    def see(self, what):
+        if what not in SEE: raise PermissionError("home-router only reads")
+        r = self._ask("GET", f"/dm/tr98/?objs={what}&page={SEE[what]}"); r = r.get(what) if isinstance(r, dict) else None
+        if not isinstance(r, dict) or "error" in r or r.get("status_code", 200) != 200: raise Away("no answer for " + what)
+        return r.get("data")
+rows = lambda d: [x for x in (d if isinstance(d, list) else d.values() if isinstance(d, dict) else ()) if isinstance(x, dict)]
+def look(user, pw):
+    with Router(user, pw) as r:
+        o = {"wifi": rows(r.see("WLANAssociatedDevice"))}
+        for k, w in (("lease", "DhcpLease"), ("fibre", "PonPortStatus")):
+            try: d = r.see(w); o[k] = rows(d) if k == "lease" else d if isinstance(d, dict) else {}
+            except Away: o[k] = [] if k == "lease" else {}   # only extras
+        return o
+def clean(n): n = " ".join("".join(c if c.isprintable() else " " for c in str(n or "")).split())[:40]; return "" if n.lower() in ("", "*", "unknown", "n/a", "null", "none", "--") else n
+def band(x):
+    s = str(x.get("associatedDeviceStandard") or "").lower(); return "Wi-Fi 5 GHz" if "ac" in s or "5g" in s or s.endswith("11a") else "Wi-Fi 2.4 GHz" if re.search(r"11(b|g|n|ax)|2\.4", s) and "5" not in s else "Wi-Fi"
+def summary(o):
+    c = conf(); ours = {plain(c[k]["mac"]): c[k]["name"] for k in ("camera", "printer") if c.get(k)}; units = [plain(d["mac"]) for d in c["decos"]]; lease = {plain(x.get("MAC")): clean(x.get("ClientName")) for x in o["lease"]}; on = {}
+    for n in os.listdir("/sys/class/net") if os.path.isdir("/sys/class/net") else ():
+        try: ours[plain(open(f"/sys/class/net/{n}/address").read())] = "Server"
+        except OSError: pass
+    ours.pop("000000000000", None)
+    for x in o["wifi"]:
+        m = plain(x.get("associatedDeviceMACAddress"))
+        if len(m) != 12 or m == "0" * 12 or any(u[4:10] == m[4:10] for u in units): continue
+        on[m] = [ours.get(m) or clean(x.get("associatedDeviceHostName")) or lease.get(m) or "Unnamed device", band(x)]
+    f = o["fibre"]; up = str(f.get("ponLinkState")).lower() == "up"; now = int(time.time())
+    try: since = now - int(f["ponLinkUptime"]) if up else None
+    except (KeyError, TypeError, ValueError): since = None
+    try: rx = round(float(f["ponRxPower"]), 1) if up else None
+    except (KeyError, TypeError, ValueError): rx = None
+    return {"time": now, "fibre": {"up": up, "since": since, "rx": rx if rx is not None and -60 < rx < 10 else None} if f.get("ponLinkState") else None, "on": sorted(on.values(), key=lambda q: q[0].lower())}
+def write(o, to=None, mode=0o644):
+    p = to or OUT
+    with open(p + ".new", "w") as f: json.dump(o, f)
+    os.chmod(p + ".new", mode); os.replace(p + ".new", p)
+def note(o):
+    """[address, name, where] of everything with an address from the router or on its Wi-Fi, for home-watch's alert about new devices"""
+    l = {plain(x.get("MAC")): [clean(x.get("ClientName")), ""] for x in o["lease"]}
+    for x in o["wifi"]: m = plain(x.get("associatedDeviceMACAddress")); l[m] = [clean(x.get("associatedDeviceHostName")) or (l.get(m) or [""])[0], "@@ROUTER_NAME@@"]
+    write({"time": int(time.time()), "seen": [[m, *v] for m, v in l.items() if len(m) == 12 and m != "0" * 12]}, os.path.join(os.path.dirname(OUT), "seen.json"), 0o640)
+def cut():
+    """Is the internet gone while the router still answers? From home-map"""
+    try: d = json.load(open(NET)); return time.time() - d["time"] < 120 and d["internet"]["up"] is False and d["router"]["up"] is True
+    except (OSError, ValueError, KeyError, TypeError): return False
+def rest(t, was):
+    """Until the next round: sooner when the internet goes or comes back, so it is known whether the fibre line is the reason"""
+    while (gone := time.monotonic() - t) < EVERY:
+        time.sleep(5); now = cut()
+        if gone >= 20 and now != was or now and gone >= 60: return
+def loop(rounds=-1):
+    k = json.load(open(os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "router-password"))); said = ""; odd = 0
+    while rounds:
+        t = time.monotonic(); rounds -= 1; was = cut()
+        try:
+            o = look(k["user"], k["password"]); write(summary(o)); note(o); odd = 0
+            if said: print("The router can be read again", flush=True)
+            said = ""
+        except (Wrong, Odd) as x:
+            odd += 1
+            if isinstance(x, Odd) and odd < 2: print("Can't read the router:", x, flush=True)
+            else: write({"time": 0, "wrong": True}); print(f"The router refused the password ({x}). Stopped. Save it again on goto/passwords", flush=True); return
+        except Away as x:
+            if str(x) != said: said = str(x); print("Can't read the router:", said, flush=True)   # what was read before stays until home-map finds it too old
+        if rounds: rest(t, was)
+def key():
+    """The security chip, or without one a file only the administrator can read. That is weaker: someone holding the drive can open it"""
+    return ["--with-key=tpm2", "--tpm2-pcrs=7"] if subprocess.run(["systemd-creds", "has-tpm2", "--quiet"]).returncode == 0 else ["--with-key=host"]
+def creds(what, path, data=None): return subprocess.run(["systemd-creds", what, *(key() if what == "encrypt" else []), "--name=router-password", *(["-", path] if what == "encrypt" else [path, "-"])], input=data, capture_output=True)
+def save(user, pw):
+    """Tries them once and keeps them only when they work (also used by home-passwords)"""
+    trust(False)
+    with Router(user, pw): pass
+    b = json.dumps({"user": user, "password": pw}).encode(); n = CRED + ".new"; r = creds("encrypt", n, b)
+    if r.returncode or creds("decrypt", n).stdout != b:
+        if os.path.exists(n): os.unlink(n)
+        raise Away("it is right, but the security chip couldn't lock it")
+    os.chmod(n, 0o600); os.replace(n, CRED)
+def shape(d): return sorted({k for x in (d if isinstance(d, list) else [d]) for k in x})
+def main(a):
+    again = lambda: HOST or subprocess.run(["systemctl", "restart", "home-router"])
+    try:
+        if a == ["set"]:
+            u = input("User name of the router (Enter for admin): ").strip() or "admin"; p = getpass.getpass("Password (nothing shows while you type): ")
+            if not p: sys.exit("Nothing typed, nothing changed")
+            save(u, p); again(); print("It works, and is saved locked.")
+        elif a == ["run"]: loop()
+        elif a == ["trust"]: print("Learned the new certificate" if trust(True) else "Same certificate as before"); again()
+        elif a in (["check"], ["check", "fields"]):
+            r = creds("decrypt", CRED)
+            if r.returncode: sys.exit("No password saved yet, or the chip can't unlock it. Save it on goto/passwords")
+            k = json.loads(r.stdout); o = look(k["user"], k["password"]); s = summary(o); print(f"{len(o['wifi'])} on its Wi-Fi, {len(s['on'])} without the Wi-Fi units, {len(o['lease'])} addresses given out")
+            if a[1:]: print("Wi-Fi fields:", shape(o["wifi"])); print("Lease fields:", shape(o["lease"])); print("Fibre fields:", shape(o["fibre"])); print("Kinds:", sorted({str(x.get("associatedDeviceStandard"))[:20] for x in o["wifi"]})); print("Unnamed:", sum(x[0] == "Unnamed device" for x in s["on"]))
+        else: sys.exit(__doc__)
+    except Wrong as x: sys.exit(f"The router refused it ({x}). Nothing is saved.")
+    except Away as x: sys.exit(f"It didn't work: {x}. Nothing was changed.")
+if __name__ == "__main__":
+    if os.geteuid() and not HOST and sys.argv[1:] != ["run"]: sys.exit("Run it with sudo")
+    os.umask(0o077); main(sys.argv[1:])

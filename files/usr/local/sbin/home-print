@@ -1,0 +1,390 @@
+#!/usr/bin/python3 -I
+"""Print and scan for the hub (goto/print). Talks to the printer itself: IPP for printing, eSCL for scanning, so no driver and no print system on the server.
+Listens on a private socket that only the goto (Caddy) container can reach. The unit lets it talk to the home network only.
+Nothing is kept: a file goes away when it is printed or after half an hour, a scan an hour after it was last used, everything at a restart. /var/cache isn't in the backup.
+The printer is known by its hardware address (/etc/home-print.json), so another IP address doesn't matter."""
+import concurrent.futures, http.client, http.server, io, json, os, re, secrets, shutil, socket, socketserver, sys, struct, subprocess, threading, time, urllib.parse
+from PIL import Image, ImageOps
+E = os.environ.get; SOCK = E("PRINT_SOCK", "/run/home-print/api.sock"); DIR = E("PRINT_DIR", "/var/cache/home-print"); CONF = E("PRINT_CONF", "/etc/home-print.json"); FIXED = E("PRINT_FIXED", "")   # FIXED (tests): "address ipp-port scan-port"
+HOSTS = {"goto", "@@TS_HOST@@", "goto.internal", "@@LAN_IP@@", "@@NAME@@", "@@TS_IP@@"}
+BIG = 60 << 20; MOST = 200; KEEP_FILE = 1800; KEEP_SCAN = 3600; SCAN_PAGES = 200; ROOM = 2 << 30
+Image.MAX_IMAGE_PIXELS = 120_000_000
+files = {}; scans = {}; lock = threading.RLock(); draw = threading.Semaphore(2); making = threading.Semaphore(2)
+class Bad(Exception):
+    def __init__(self, code, text, **more): self.code, self.body = code, {"error": text, **more}
+class Away(Exception): pass
+def log(*a): print(*a, flush=True)
+
+# ---- finding the printer ----
+conf = json.load(open(CONF)) if not FIXED else {}
+where = {"ip": conf.get("ip", ""), "looked": 0.0}
+def owner(ip):
+    for l in open("/proc/net/arp"):
+        p = l.split()
+        if p[0] == ip: return p[3].lower()
+def there(ip, wait=2.0):
+    try: socket.create_connection((ip, 631), wait).close()
+    except OSError: return False
+    return owner(ip) == conf["mac"]
+def find():
+    """The address it had last, or else a search of the home network, at most once a minute"""
+    if FIXED: return FIXED.split()[0]
+    if where["ip"] and there(where["ip"]): return where["ip"]
+    if where["ip"] and there(where["ip"], 4): return where["ip"]   # it may have been asleep
+    with lock:
+        if time.time() - where["looked"] < 60: raise Away
+        where["looked"] = time.time()
+    with concurrent.futures.ThreadPoolExecutor(64) as x:
+        l = [f"{conf['net']}.{i}" for i in range(2, 255)]; hit = [ip for ip, ok in zip(l, x.map(lambda i: there(i, 1.5), l)) if ok]
+    if not hit: raise Away
+    if hit[0] != where["ip"]: log("The printer is at", hit[0])
+    where["ip"] = hit[0]; return hit[0]
+def port(i): return int(FIXED.split()[i]) if FIXED else (0, 631, 80)[i]
+
+# ---- IPP ----
+INT, BOOL, ENUM, TEXT, NAME, KEY, URI, CHARSET, LANG, MIME = 0x21, 0x22, 0x23, 0x41, 0x42, 0x44, 0x45, 0x47, 0x48, 0x49; RANGE = 0x33
+def attr(tag, name, v):
+    b = struct.pack(">i", v) if tag in (INT, ENUM) else struct.pack(">ii", *v) if tag == RANGE else str(v).encode(); n = name.encode()
+    return struct.pack(">BH", tag, len(n)) + n + struct.pack(">H", len(b)) + b
+def ask(op, more=b"", job=b"", path=None, wait=20):
+    """One question to the printer. Gives (status, [groups]), each group (tag, {name: [values]})"""
+    ip = find(); uri = f"ipp://{ip}/ipp/print"
+    head = struct.pack(">HHiB", 0x0200, op, 1, 1) + attr(CHARSET, "attributes-charset", "utf-8") + attr(LANG, "attributes-natural-language", "en") + attr(URI, "printer-uri", uri) + more + (b"\x02" + job if job else b"") + b"\x03"
+    c = http.client.HTTPConnection(ip, port(1), timeout=wait)
+    try:
+        c.putrequest("POST", "/ipp/print"); c.putheader("Content-Type", "application/ipp"); c.putheader("Content-Length", str(len(head) + (os.path.getsize(path) if path else 0))); c.endheaders(); c.send(head)
+        if path:
+            with open(path, "rb") as f:
+                while b := f.read(1 << 16): c.send(b)
+        r = c.getresponse(); b = r.read(1 << 20)
+    finally: c.close()
+    if r.status != 200 or len(b) < 9: raise OSError(f"the printer answered {r.status}")
+    return parse(b)
+def parse(b):
+    st = struct.unpack_from(">H", b, 2)[0]; i = 8; groups = []; name = None; depth = 0
+    while i < len(b):
+        t = b[i]; i += 1
+        if t == 3: break
+        if t < 0x10: groups.append((t, {})); continue
+        n = struct.unpack_from(">H", b, i)[0]; k = b[i + 2:i + 2 + n].decode("utf-8", "replace"); i += 2 + n; m = struct.unpack_from(">H", b, i)[0]; v = b[i + 2:i + 2 + m]; i += 2 + m
+        if t == 0x34: depth += 1
+        elif t == 0x37: depth -= 1
+        elif not depth and groups:
+            if k: name = k; groups[-1][1][k] = []
+            if name: groups[-1][1].setdefault(name, []).append(struct.unpack(">i", v)[0] if t in (INT, ENUM) and m == 4 else v == b"\1" if t == BOOL else v.decode("utf-8", "replace"))
+        if t == 0x34 and depth == 1: name = None
+    return st, groups
+def group(g, tag): return next((a for t, a in g if t == tag), {})
+WORDS = [("media-jam", "Paper jam"), ("door-open", "A cover is open"), ("cover-open", "A cover is open"), ("interlock-open", "A cover is open"), ("media-empty", "Out of paper"), ("media-needed", "Needs paper"), ("input-tray-missing", "The paper tray is out"),
+         ("output-area-full", "The output tray is full"), ("toner-empty", "Toner empty"), ("marker-supply-empty", "Toner empty"), ("toner-low", "Toner low"), ("marker-supply-low", "Toner low"), ("marker-waste-full", "Waste toner full"), ("media-low", "Little paper left")]
+MILD = {"Toner low", "Little paper left", "Toner empty"}
+seen = {"t": 0.0, "v": None}; peek = threading.Lock()
+def printer():
+    """What the printer says about itself, at most every four seconds however many people look"""
+    with peek:
+        if time.time() - seen["t"] < 4: return seen["v"]
+        try:
+            st, g = ask(0x000B, attr(KEY, "requested-attributes", "printer-state") + b"".join(attr(KEY, "", k) for k in ("printer-state-reasons", "printer-is-accepting-jobs", "marker-names", "marker-levels")), wait=8); a = group(g, 4)
+            why = " ".join(a.get("printer-state-reasons", [])); state = (a.get("printer-state") or [0])[0]; w = list(dict.fromkeys(t for k, t in WORDS if k in why)); bad = state == 5 or not (a.get("printer-is-accepting-jobs") or [True])[0] or any(x not in MILD for x in w)
+            v = {"on": True, "level": "bad" if bad else "warn" if w else "ok", "busy": state == 4, "text": w[0] if bad and w else "Needs a look" if bad else "Printing" if state == 4 else "Printer ready", "more": w}
+            if v["level"] == "warn" and state != 4: v["text"] = "Ready, " + w[0][0].lower() + w[0][1:]
+        except (Away, OSError, http.client.HTTPException, struct.error, IndexError): v = {"on": False, "level": "bad", "busy": False, "text": "Printer is off", "more": []}
+        seen.update(t=time.time(), v=v); return v
+
+# ---- files to print ----
+def run(*a, wait=150):
+    try: return subprocess.run(a, stdin=subprocess.DEVNULL, capture_output=True, timeout=wait, env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": DIR, "XDG_CACHE_HOME": DIR + "/fonts", "LC_ALL": "C.UTF-8"})
+    except subprocess.TimeoutExpired: raise Bad(422, "This file takes too long to prepare") from None
+def a4(im, p):
+    """A picture on one A4 page, upright or lying, with a small edge the printer needs anyway"""
+    im = ImageOps.exif_transpose(im)
+    if im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info: im = im.convert("RGBA"); bg = Image.new("RGBA", im.size, "white"); bg.alpha_composite(im); im = bg
+    im = im.convert("L" if im.mode in ("1", "L") else "RGB"); W, H = (3508, 2480) if im.width > im.height else (2480, 3508); r = min((W - 142) / im.width, (H - 142) / im.height); im = im.resize((max(1, round(im.width * r)), max(1, round(im.height * r))), Image.LANCZOS)
+    page = Image.new(im.mode, (W, H), "white"); page.paste(im, ((W - im.width) // 2, (H - im.height) // 2)); b = io.BytesIO(); page.save(b, "JPEG", quality=92, subsampling=0); write_pdf(p, [(b.getvalue(), W, H, page.mode, 0)])
+def write_pdf(p, pages):
+    """Pages are JPEGs, put in as they are. (bytes or path, width, height, mode, turned)"""
+    at = []; n = len(pages)
+    with open(p, "wb") as f:
+        def obj(i, *b): at.append((i, f.tell())); f.write(b"%d 0 obj\n" % i); [f.write(x) for x in b]; f.write(b"\nendobj\n")
+        f.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"); obj(1, b"<</Type/Catalog/Pages 2 0 R>>"); obj(2, b"<</Type/Pages/Count %d/Kids[%s]>>" % (n, b" ".join(b"%d 0 R" % (3 + i * 3) for i in range(n))))
+        for i, (d, w, h, mode, turn) in enumerate(pages):
+            k = 3 + i * 3; W, H = w * 72 / 300, h * 72 / 300; d = d if isinstance(d, bytes) else open(d, "rb").read(); c = b"q %.2f 0 0 %.2f 0 0 cm /I Do Q" % (W, H)
+            obj(k, b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 %.2f %.2f]/Rotate %d/Resources<</XObject<</I %d 0 R>>>>/Contents %d 0 R>>" % (W, H, turn, k + 2, k + 1)); obj(k + 1, b"<</Length %d>>stream\n" % len(c), c, b"\nendstream")
+            obj(k + 2, b"<</Type/XObject/Subtype/Image/Width %d/Height %d/BitsPerComponent 8/ColorSpace/%s/Filter/DCTDecode/Length %d>>stream\n" % (w, h, b"DeviceGray" if mode == "L" else b"DeviceRGB", len(d)), d, b"\nendstream")
+        x = f.tell(); f.write(b"xref\n0 %d\n0000000000 65535 f \n" % (len(at) + 1) + b"".join(b"%010d 00000 n \n" % o for _, o in sorted(at)) + b"trailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % (len(at) + 1, x))
+def room():
+    if shutil.disk_usage(DIR).free < ROOM: raise Bad(507, "The server\u2019s drive is full")
+def info(p):
+    r = run("pdfinfo", p, wait=30); t = r.stdout.decode("utf-8", "replace")
+    if b"ncorrect password" in r.stderr: raise Bad(422, "This PDF is locked with a password. Save a copy without one first.")
+    m = re.search(r"^Pages:\s+(\d+)", t, re.M)
+    if r.returncode or not m or not int(m[1]): raise Bad(422, "This file can\u2019t be read. It may be damaged.")
+    s = re.search(r"^Page size:\s+([\d.]+) x ([\d.]+)", t, re.M); return int(m[1]), bool(s and float(s[1]) > float(s[2]))
+def prepare(d, name):
+    """What is previewed is exactly what goes to the printer: a clean A4 PDF"""
+    raw = d + "/in"; head = open(raw, "rb").read(1024); out = d + "/print.pdf"
+    if b"%PDF-" in head:
+        n, _ = info(raw)
+        if n > MOST: raise Bad(413, f"This file has {n} pages. {MOST} is the most.")
+        with making: r = run("pdftocairo", "-pdf", "-paper", "A4", raw, out)
+        if r.returncode or not os.path.exists(out): log("pdftocairo:", r.stderr[-200:]); raise Bad(422, "This file can\u2019t be read. It may be damaged.")
+    else:
+        try:
+            with making, Image.open(raw, formats=["JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF"]) as im: im.load(); a4(im, out)
+        except Bad: raise
+        except Exception: raise Bad(415, "Choose a PDF or a photo. Save a Word file as PDF first.") from None
+    os.unlink(raw); n, wide = info(out); return n, wide
+def picture(f, n, size):
+    p = f"{f['dir']}/{n}-{size}.jpg"
+    if not os.path.exists(p):
+        with draw:
+            if not os.path.exists(p):
+                r = run("pdftoppm", "-jpeg", "-jpegopt", "quality=82", "-scale-to", "1500" if size == "l" else "240", "-f", str(n), "-l", str(n), "-singlefile", f["dir"] + "/print.pdf", p[:-4] + ".new", wait=60)
+                if r.returncode: raise Bad(422, "This page can\u2019t be shown")
+                os.replace(p[:-4] + ".new.jpg", p)
+    return open(p, "rb").read()
+def drop(box, i):
+    with lock: x = box.pop(i, None)
+    if x: shutil.rmtree(x["dir"], ignore_errors=True)
+def clean():
+    while True:
+        time.sleep(30); now = time.time()
+        for i, f in list(files.items()):
+            if f["state"] not in ("sending", "printing") and now - f["used"] > KEEP_FILE: drop(files, i)
+        for i, s in list(scans.items()):
+            if not s["busy"] and now - s["used"] > KEEP_SCAN: drop(scans, i)
+def new(box, **v):
+    i = secrets.token_hex(12); d = f"{DIR}/{i}"; os.mkdir(d); box[i] = {"dir": d, "used": time.time(), **v}; return i, box[i]
+def number(v, a, b):
+    if isinstance(v, bool) or not isinstance(v, int) or not a <= v <= b: raise Bad(400, "Unknown")
+    return v
+def send(d):
+    f = files.get(d.get("id"))
+    if not f: raise Bad(404, "Choose the file again. It is only kept for half an hour.")
+    copies = number(d.get("copies"), 1, 20); page = number(d.get("page", 0), 0, f["pages"]); colour = d.get("colour") is True; both = d.get("both") is True and not page and f["pages"] > 1
+    with lock:
+        if f["state"] in ("sending", "printing"): return {"ok": True}   # tapped twice
+        f.update(state="sending", text="", used=time.time(), job=None, stop=False)
+    threading.Thread(target=follow, args=(d["id"], f, copies, page, colour, both), daemon=True).start(); return {"ok": True}
+def follow(i, f, copies, page, colour, both):
+    def end(state, text=""):
+        f.update(state=state, text=text, used=time.time()); seen["t"] = 0
+        if state == "done": shutil.rmtree(f["dir"], ignore_errors=True)
+    job = attr(INT, "copies", copies) + attr(KEY, "media", "iso_a4_210x297mm") + attr(KEY, "sides", ("two-sided-short-edge" if f["wide"] else "two-sided-long-edge") if both else "one-sided") + attr(KEY, "print-color-mode", "color" if colour else "monochrome") + attr(KEY, "print-scaling", "none")
+    if page: job += attr(RANGE, "page-ranges", (page, page))
+    try: ip = find()
+    except Away: return end("failed", "The printer is off or not on the network.")
+    try: st, g = ask(0x0002, attr(NAME, "requesting-user-name", "Hub") + attr(NAME, "job-name", "Print from the hub") + attr(MIME, "document-format", "application/pdf"), job, f["dir"] + "/print.pdf", wait=180)
+    except (Away, ConnectionRefusedError): return end("failed", "The printer is off or not on the network.")
+    except (OSError, http.client.HTTPException) as x: log("Sending failed:", type(x).__name__, x); return end("failed", "The connection to the printer broke off. Look at the printer before you try again.")
+    if st >= 0x0400: log("The printer refused the job:", hex(st)); return end("failed", "The printer is busy. Try again in a moment." if st in (0x0505, 0x0507) else "The printer didn\u2019t accept this file.")
+    f["job"] = (group(g, 2).get("job-id") or [0])[0]; f["state"] = "printing"; t0 = time.time(); lost = 0; log("Printing: job", f["job"], "pages", 1 if page else f["pages"], "copies", copies)
+    while time.time() - t0 < 1800:
+        try:
+            if f["stop"]: f["stop"] = False; f["cancel"] = True; ask(0x0008, attr(INT, "job-id", f["job"]))
+            st, g = ask(0x0009, attr(INT, "job-id", f["job"])); a = group(g, 2); lost = 0
+        except (Away, OSError, http.client.HTTPException, struct.error): lost += 1; a = {}; st = 0
+        s = (a.get("job-state") or [0])[0]
+        if s == 9: return end("done")
+        if s == 7: return end("cancelled" if f.get("cancel") else "failed", "" if f.get("cancel") else "It was cancelled at the printer.")
+        if s == 8: return end("failed", "The printer couldn\u2019t print this.")
+        if st == 0x0406: return end("done" if not f.get("cancel") else "cancelled")   # finished and already forgotten
+        if lost > 15: return end("failed", "The printer stopped answering. Look at the printer before you try again.")
+        v = printer(); f["text"] = v["text"] if v["level"] == "bad" and v["on"] else "Waiting for its turn" if s == 3 and time.time() - t0 > 6 else ""; f["used"] = time.time(); time.sleep(1.5)
+    end("failed", "The printer hasn\u2019t finished. Look at the printer.")
+
+# ---- scanning ----
+def escl(method, path, body=None, wait=20):
+    c = http.client.HTTPConnection(find(), port(2), timeout=wait)
+    try:
+        c.request(method, path, body, {"Content-Type": "text/xml; charset=utf-8"} if body else {}); r = c.getresponse(); b = r.read(80 << 20); return r.status, b, r.getheader("Location", "")
+    finally: c.close()
+def order(feeder, colour):
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+<scan:ScanSettings xmlns:pwg="http://www.pwg.org/schemas/2010/12/sm" xmlns:scan="http://schemas.hp.com/imaging/escl/2011/05/03"><pwg:Version>2.63</pwg:Version><scan:Intent>TextAndGraphic</scan:Intent><pwg:ScanRegions><pwg:ScanRegion><pwg:ContentRegionUnits>escl:ThreeHundredthsOfInches</pwg:ContentRegionUnits><pwg:XOffset>0</pwg:XOffset><pwg:YOffset>0</pwg:YOffset><pwg:Width>2480</pwg:Width><pwg:Height>3508</pwg:Height></pwg:ScanRegion></pwg:ScanRegions><pwg:InputSource>{'Feeder' if feeder else 'Platen'}</pwg:InputSource><scan:ColorMode>{'RGB24' if colour else 'Grayscale8'}</scan:ColorMode><pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat><scan:DocumentFormatExt>image/jpeg</scan:DocumentFormatExt><scan:XResolution>300</scan:XResolution><scan:YResolution>300</scan:YResolution></scan:ScanSettings>""".encode()
+scanning = threading.Lock()
+def scan(d):
+    s = scans.get(d.get("sid")); sid = d.get("sid"); room(); feeder = d.get("from") == "feeder"
+    if s and s["busy"]: return {"sid": sid}
+    mode = "backs" if s and s["flip"] else "fronts" if feeder and d.get("both") is True else ""; feeder = feeder or mode == "backs"
+    if s and not mode == "backs" and len(s["pages"]) >= SCAN_PAGES - (mode == "fronts"): raise Bad(400, f"{SCAN_PAGES} pages is the most. Save this one and start a new one.")
+    if not scanning.acquire(blocking=False): raise Bad(409, "Somebody else is scanning. Try again in a moment.")
+    try:
+        if not s:
+            if len(scans) > 30: raise Bad(503, "Too many scans are open. Try again later.")
+            sid, s = new(scans, pages=[], busy=False, text="", error="", flip=0)
+        s.update(busy=True, error="", stop=False, used=time.time(), job="", got=0); threading.Thread(target=fetch, args=(s, feeder, d.get("colour") is True, mode), daemon=True).start(); return {"sid": sid}
+    except BaseException: scanning.release(); raise
+def fetch(s, feeder, colour, mode):
+    """mode: '' or, for both sides from the feeder, first 'fronts' and then 'backs'. The turned stack comes with its last sheet first"""
+    err = ""; run = []; most = s["flip"] + 1 if mode == "backs" else (SCAN_PAGES - len(s["pages"])) // 2 if mode == "fronts" else SCAN_PAGES - len(s["pages"])
+    try:
+        st, b, _ = escl("GET", "/eSCL/ScannerStatus"); t = b.decode("utf-8", "replace")
+        if feeder and "ScannerAdfEmpty" in t: err = "There is no paper in the feeder."; return
+        if feeder and "ScannerAdfJam" in t: err = "Paper jam in the feeder."; return
+        for i in range(6):
+            st, b, loc = escl("POST", "/eSCL/ScanJobs", order(feeder, colour), 40)
+            if st != 503 or s["stop"]: break
+            time.sleep(2)
+        if st == 503 or st == 409: err = "The scanner is busy. Try again in a moment."; return
+        job = urllib.parse.urlsplit(loc).path
+        if st != 201 or not re.fullmatch(r"/eSCL/ScanJobs/[\w.:\-]+/?", job): log("The scanner refused:", st, b[:200]); err = "The scanner didn\u2019t accept this. Look at the printer\u2019s screen."; return
+        job = job.rstrip("/"); s["job"] = job; empty = 0; t0 = time.time()
+        while len(run) < most and time.time() - t0 < 1200:
+            st, b, _ = escl("GET", job + "/NextDocument", wait=120)
+            if s["stop"]: return
+            if st == 503: empty += 1; time.sleep(1); 
+            if st == 503 and empty < 60: continue
+            if st != 200: break
+            empty = 0; k = secrets.token_hex(6); p = f"{s['dir']}/{k}.jpg"
+            with Image.open(io.BytesIO(b), formats=["JPEG"]) as im:
+                w, h, grey = im.width, im.height, im.mode; im.draft("RGB", (w // 2, h // 2)); im = im.convert("RGB"); 
+                for z, px in (("l", 1500), ("s", 240)): c = im.copy(); c.thumbnail((px, px)); c.save(f"{s['dir']}/{k}-{z}.jpg", "JPEG", quality=84)
+            with open(p, "wb") as f: f.write(b)
+            x = {"k": k, "w": w, "h": h, "m": grey, "r": 0, "b": mode == "backs"}
+            with lock: run.append(x); s["pages"].append(x); s["got"] += 1; s["used"] = time.time()
+        if not s["got"]: err = "Nothing came from the scanner. Try again."
+    except Away: err = "The printer is off or not on the network."
+    except Exception as x: log("Scanning failed:", type(x).__name__, x); err = "" if s["stop"] else "Scanning broke off. " + ("The pages so far are kept." if s["got"] else "Try again.")
+    finally:
+        if mode: err = pair(s, run, mode, err)
+        if (s["stop"] or err or len(run) >= most) and s["job"]:
+            try: escl("DELETE", s["job"])
+            except Exception: pass
+        s.update(busy=False, error=err, used=time.time()); scanning.release()
+def forget(s, l):
+    for x in l:
+        if x in s["pages"]: s["pages"].remove(x)
+        for z in ("", "-l", "-s"): os.path.exists(f"{s['dir']}/{x['k']}{z}.jpg") and os.unlink(f"{s['dir']}/{x['k']}{z}.jpg")
+def pair(s, run, mode, err):
+    """Puts the backs between the fronts. A stack that isn't complete is never mixed: what came is thrown away and can be scanned again"""
+    n = s["flip"]
+    with lock:
+        if s["stop"] or err or not run:
+            forget(s, run)
+            if run and err: err = "Scanning broke off. Put the whole stack in again" + (", backs up." if mode == "backs" else ".")
+            return err
+        if mode == "fronts": s["flip"] = len(run); return ""
+        if len(run) != n:
+            forget(s, run); return f"{n} front{'s' * (n != 1)}, but {'more' if len(run) > n else len(run)} back{'s' * (len(run) != 1)} came through. Put the whole stack in again, backs up."
+        fronts = s["pages"][-2 * n:-n]; s["pages"][-2 * n:] = [x for f, b in zip(fronts, reversed(run)) for x in (f, b)]; s["flip"] = 0; return ""
+def sheet(s, k): return next((p for p in s["pages"] if p["k"] == k), None) or gone()
+def gone(): raise Bad(404, "This scan isn\u2019t there any more")
+def turned(s, p, z):
+    b = open(f"{s['dir']}/{p['k']}{z}.jpg", "rb").read()
+    if not p["r"]: return b
+    im = Image.open(io.BytesIO(b)).rotate(-p["r"], expand=True); o = io.BytesIO(); im.save(o, "JPEG", quality=93, dpi=(300, 300)); return o.getvalue()
+
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"; timeout = 180
+    def address_string(self): return "goto"
+    def log_message(self, *a): pass
+    def out(self, code, b, kind="application/json", **more):
+        if not isinstance(b, bytes): b = json.dumps(b, ensure_ascii=False, separators=(",", ":")).encode()
+        self.send_response(code); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(b))); self.send_header("X-Content-Type-Options", "nosniff"); self.send_header("Cache-Control", "no-store")
+        for k, v in more.items(): self.send_header(k.replace("_", "-"), v)
+        self.end_headers()
+        if self.command != "HEAD": self.wfile.write(b)
+    def do(self, f):
+        try: f()
+        except Bad as e: self.out(e.code, e.body)
+        except (BrokenPipeError, ConnectionError, TimeoutError): self.close_connection = True
+        except FileNotFoundError: self.out(404, {"error": "It isn\u2019t there any more"})
+        except Exception as e:
+            log("Failed:", self.command, type(e).__name__, e); self.close_connection = True
+            try: self.out(500, {"error": "That didn\u2019t work"})
+            except OSError: pass
+    def do_GET(self): self.do(self.read)
+    do_HEAD = do_GET
+    def do_POST(self): self.do(self.change)
+    do_PUT = do_POST
+    def read(self):
+        u = urllib.parse.urlsplit(self.path); p = u.path
+        if p == "/health": return self.out(200, {"ok": True})
+        if p == "/status": return self.out(200, printer())
+        m = re.fullmatch(r"/file/([0-9a-f]{24})(?:/(\d{1,3})-([ls]))?", p)
+        if m:
+            f = files.get(m[1])
+            if not f: raise Bad(404, "This file isn\u2019t there any more")
+            f["used"] = time.time()
+            if not m[2]: return self.out(200, {k: f[k] for k in ("state", "text", "pages")})
+            return self.out(200, picture(f, number(int(m[2]), 1, f["pages"]), m[3]), "image/jpeg")
+        m = re.fullmatch(r"/scan/([0-9a-f]{24})(?:/(pdf|[0-9a-f]{12})(-[ls])?)?", p)
+        if not m: raise Bad(404, "Not found")
+        s = scans.get(m[1]) or gone(); s["used"] = time.time()
+        if not m[2]: return self.out(200, {"busy": s["busy"], "error": s["error"], "flip": s["flip"], "backs": any(x["b"] for x in s["pages"]), "pages": [{"k": x["k"], "r": x["r"]} for x in s["pages"]]})
+        name = "Scan " + time.strftime("%-d %b %Y %H.%M")
+        if m[2] == "pdf":
+            with lock: l = [(f"{s['dir']}/{x['k']}.jpg", x["w"], x["h"], x["m"], x["r"]) for x in s["pages"]]
+            if not l: gone()
+            o = f"{s['dir']}/{secrets.token_hex(4)}.pdf"
+            try:
+                write_pdf(o, l); n = os.path.getsize(o); self.send_response(200)
+                for k, v in (("Content-Type", "application/pdf"), ("Content-Length", str(n)), ("Content-Disposition", f'attachment; filename="{name}.pdf"'), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")): self.send_header(k, v)
+                self.end_headers()
+                if self.command != "HEAD":
+                    with open(o, "rb") as f: shutil.copyfileobj(f, self.wfile, 1 << 18)
+            finally: os.path.exists(o) and os.unlink(o)
+            return
+        x = sheet(s, m[2]); self.out(200, turned(s, x, m[3] or ""), "image/jpeg", **({} if m[3] else {"Content_Disposition": f'attachment; filename="{name}.jpg"'}))
+    def change(self):
+        u = urllib.parse.urlsplit(self.path); q = dict(urllib.parse.parse_qsl(u.query)); self.close_connection = True   # unless everything was read
+        if self.headers.get("X-Home") != "1" or self.headers.get("Host", "").split(":")[0].lower() not in HOSTS: raise Bad(403, "Not allowed")
+        try: n = int(self.headers.get("Content-Length", ""))
+        except ValueError: raise Bad(411, "How long is it?") from None
+        if self.command == "PUT":
+            if u.path != "/file": raise Bad(404, "Not found")
+            if n > BIG: raise Bad(413, f"This file is too large. {BIG >> 20} MB is the most.")
+            if n <= 0: raise Bad(400, "This file is empty")
+            room()
+            if len(files) > 30: raise Bad(503, "Too many files are waiting. Try again later.")
+            i, f = new(files, state="new", text="", pages=0, wide=False)
+            try:
+                left = n
+                with open(f["dir"] + "/in", "wb") as o:
+                    while left:
+                        b = self.rfile.read(min(1 << 18, left))
+                        if not b: raise ConnectionError
+                        o.write(b); left -= len(b)
+                self.close_connection = False; f["pages"], f["wide"] = prepare(f["dir"], q.get("name", "")); f["used"] = time.time()
+            except BaseException: drop(files, i); raise
+            return self.out(200, {"id": i, "pages": f["pages"], "wide": f["wide"]})
+        if not 0 <= n <= 2000: raise Bad(413, "Too large")
+        b = self.rfile.read(n)
+        if len(b) != n: raise ConnectionError
+        self.close_connection = False
+        try: d = json.loads(b or b"{}"); assert isinstance(d, dict) and all(isinstance(v, (str, int, bool)) for v in d.values())
+        except (ValueError, AssertionError): raise Bad(400, "Unknown") from None
+        if u.path == "/print": return self.out(200, send(d))
+        if u.path == "/scan": return self.out(200, scan(d))
+        if u.path == "/drop": i = d.get("id"); f = files.get(i); (f and f["state"] not in ("sending", "printing")) and drop(files, i); s = scans.get(i); (s and not s["busy"]) and drop(scans, i); return self.out(200, {"ok": True})
+        if u.path == "/stop":
+            f = files.get(d.get("id")); s = scans.get(d.get("id"))
+            if f and f["state"] in ("sending", "printing"): f["stop"] = True
+            if s and s["busy"]:
+                s["stop"] = True
+                if s["job"]:
+                    try: escl("DELETE", s["job"])
+                    except (Away, OSError, http.client.HTTPException): pass
+            return self.out(200, {"ok": True})
+        if u.path == "/page":
+            s = scans.get(d.get("sid")) or gone()
+            with lock:
+                if s["busy"]: raise Bad(409, "Wait until the scan is done")
+                if d.get("do") == "skip": s["flip"] = 0; return self.out(200, {"ok": True})
+                if d.get("do") == "backs":
+                    for x in s["pages"]: x["r"] = (x["r"] + 180 * x["b"]) % 360
+                    return self.out(200, {"ok": True})
+                x = sheet(s, d.get("k"))
+                if d.get("do") == "turn": x["r"] = (x["r"] + 90) % 360
+                elif d.get("do") == "remove" and not s["flip"]: forget(s, [x])
+                else: raise Bad(400, "Unknown")
+            return self.out(200, {"ok": True})
+        raise Bad(404, "Not found")
+class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True; request_queue_size = 64
+Srv.handle_error = lambda s, *a: None if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)) else socketserver.BaseServer.handle_error(s, *a)   # a page closed before its answer came is no fault
+if __name__ == "__main__":
+    os.umask(0o077); os.makedirs(DIR, exist_ok=True)
+    for f in os.listdir(DIR): shutil.rmtree(f"{DIR}/{f}", ignore_errors=True)
+    if os.path.exists(SOCK): os.unlink(SOCK)
+    threading.Thread(target=clean, daemon=True).start(); Srv(SOCK, H).serve_forever()

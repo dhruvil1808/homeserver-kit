@@ -36,6 +36,10 @@ Ask the person the questions below in one message, then run setup without prompt
 | `WIFI_UNITS` | Extra Wi-Fi units: `Living room=aa:bb:cc:dd:ee:ff,Study=...`. Optional |
 | `DATA_DRIVE` | `yes` if there is a second drive for media |
 | `CAMERA`, `CAMERA_MAC`, `CAMERA_USER`, `CAMERA_PORT`, `CAMERA_PATH` | Only if they have an RTSP camera. Never the password |
+| `PRINTER`, `PRINTER_MAC` | `yes` if they have a network printer that supports AirPrint |
+| `GAMES` | `yes` for a page that plays their own Game Boy, GBA and DS games. Downloads EmulatorJS (GPL-3.0). Never look for or download games |
+| `DECOS` | `yes` only if `WIFI_UNITS` are TP-Link Decos. The person types the Deco password later, on the Passwords page |
+| `ROUTER_READ` | `yes` only if the router is a DZS H660GM-A. Other routers: `no` |
 | `SPEED` | `yes` for a speed test every 6 hours. **The person must accept Ookla's terms themselves** (speedtest.net/about/eula and /privacy); never answer this for them. Uses about 95 GB a month on a 300 Mbps line |
 | `TELEGRAM` | `yes` to get reminders and alerts in a Telegram group. The server then also restarts itself on some Sundays, see `explain telegram` |
 | `VPN` | `yes` if they have a VPN that gives WireGuard files |
@@ -70,6 +74,7 @@ Every step can be run again safely. `apps`, `display` and `upkeep` can take seve
 | `tailscale` | You may run this step. They open the link and sign in, then follow `docs/tailscale.md` |
 | `passwords` | Run `sudo ./install.sh run passwords` themselves |
 | `vpn` | Save one WireGuard file on the server, then open the link. More countries can be added later on the VPN page. You may run the step, but not open the files |
+| `readers` | You may run the step. Afterwards they open `/passwords` on the hub and type the password of the Decos or the router there. Don't guess it: wrong tries can lock the device |
 | `telegram` | Make a bot (guide, part 5), then run `sudo ./install.sh run telegram` themselves the first time. The bot's key is a password: they must not paste it to you |
 | `firewall` | You run it. Within 3 minutes, **you or they** open a **new** SSH connection and run `sudo ./install.sh keep-firewall`. If that connection fails, do nothing: the firewall turns itself off |
 | `failover` | Be at the computer. If Wi-Fi isn't set up, they add it themselves |

@@ -3,7 +3,7 @@
 Runs on a private unix socket that only the goto (Caddy) container reaches.
 - Asks home-system to check the System password and hands out a signed cookie. A new password signs every device out.
 - Caddy forward_auth calls /check to gate the live camera stream."""
-import http.client, http.server, json, os, socket, socketserver, hmac, hashlib
+import http.client, http.server, json, os, socket, socketserver, sys, hmac, hashlib
 
 SOCK = "/run/home-cam/api.sock"
 SYSTEM = "/run/home-system/api.sock"
@@ -123,6 +123,7 @@ class H(http.server.BaseHTTPRequestHandler):
 
 
 class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    handle_error = lambda s, *a: None if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)) else socketserver.BaseServer.handle_error(s, *a)   # a page closed before its answer came is no fault
     daemon_threads = True
     request_queue_size = 64   # the usual 5 turned visitors away when several pages opened at once
 

@@ -1,0 +1,290 @@
+#!/usr/bin/python3 -I
+"""The games, players and saves for the games page (goto/games).
+Listens on a private socket that only the goto (Caddy) container can reach. Only reads the games folder, and looks for new games every minute.
+A game is known by its contents, so renaming its file keeps everybody's saves.
+Saves: /var/lib/home-games/saves/PLAYER/GAME: 'sav' (what the game itself saved), 'state' (the exact moment, to continue from), 'old' (earlier saves, newest 5).
+A removed player's saves go to /var/lib/home-games/removed."""
+import hashlib, http.server, io, json, os, re, secrets, shutil, socketserver, sys, struct, threading, time, urllib.parse, zipfile
+from PIL import Image, ImageFilter
+E = os.environ.get; DIR = E("GAMES_DIR", "/srv/data/games"); DRIVE = E("GAMES_DRIVE", "/srv/data"); STATE = E("GAMES_STATE", "/var/lib/home-games"); SOCK = E("GAMES_SOCK", "/run/home-games/api.sock"); FIRST = E("GAMES_FIRST", "Player 1")
+ART = STATE + "/art"; SAVES = STATE + "/saves"; GONE = STATE + "/removed"; PLAYERS = STATE + "/players.json"; INDEX = STATE + "/index.json"
+HOSTS = {"goto", "@@TS_HOST@@", "goto.internal", "@@LAN_IP@@", "@@NAME@@", "@@TS_IP@@"}
+KIND = {".gba": "gba", ".nds": "ds", ".gb": "gb", ".gbc": "gbc"}; PICS = (".png", ".jpg", ".jpeg", ".webp"); BIG = 600 << 20
+COLOURS = ["#13865a", "#b0562f", "#6a4fc0", "#1b72d8", "#a8327a", "#8a6a12", "#2b7f86", "#9a3b3b"]; MOST = 12
+LIMIT = {"sav": 16 << 20, "state": 32 << 20}; NONE = "none"
+Image.MAX_IMAGE_PIXELS = 40_000_000
+games = {}; pics = {}; view = {"games": [], "state": "reading"}; lock = threading.RLock()
+
+def write(p, b):
+    """All or nothing, also when the power goes"""
+    t = f"{p}.{secrets.token_hex(4)}.new"
+    try:
+        with open(t, "wb") as f: f.write(b); f.flush(); os.fsync(f.fileno())
+        os.replace(t, p)
+    except BaseException:
+        if os.path.exists(t): os.unlink(t)
+        raise
+def load(p, d):
+    try: return json.load(open(p))
+    except (OSError, ValueError): return d
+def short(b): return hashlib.sha256(b).hexdigest()[:16]
+
+# ---- games and covers ----
+def title(stem):
+    """'Some_Game (Europe) (En,Fr) [!]' is shown as 'Some Game'; 'Legend, The' as 'The Legend'"""
+    t = re.sub(r"\s*[(\[][^)\]]*[)\]]", "", stem.replace("_", " ")).strip(" -.") or stem; t = re.sub(r"\s+", " ", t)
+    m = re.fullmatch(r"(.+?), (The|A|An)( - .+)?", t); return ((f"{m[2]} {m[1]}{m[3] or ''}") if m else t)[:120]
+class Rom:
+    """A game file, also when it is the one game inside a zip"""
+    def __init__(self, path):
+        self.f = open(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb"); self.z = None
+        try:
+            if path.lower().endswith(".zip"):
+                self.z = zipfile.ZipFile(self.f); l = [i for i in self.z.infolist() if not i.is_dir() and os.path.splitext(i.filename)[1].lower() in KIND and not os.path.basename(i.filename).startswith(".")]
+                if len(l) != 1: raise ValueError("needs one game in it")
+                self.info = l[0]; self.size = l[0].file_size; self.kind = os.path.splitext(l[0].filename)[1].lower(); self.g = self.z.open(l[0])
+            else: self.g = self.f; self.size = os.fstat(self.f.fileno()).st_size; self.kind = os.path.splitext(path)[1].lower()
+            if not 0 < self.size <= BIG: raise ValueError("too large")
+        except BaseException: self.close(); raise
+    def close(self):
+        if self.z: self.z.close()
+        self.f.close()
+    def __enter__(self): return self
+    def __exit__(self, *a): self.close()
+    def parts(self):
+        while b := self.g.read(1 << 20): yield b
+def keep(im, k):
+    for s, px in (("l", 640), ("s", 256)):
+        c = im.copy(); c.thumbnail((px, px)); t = f"{ART}/{k}-{s}.new"; c.save(t, "JPEG", quality=86); os.replace(t, f"{ART}/{k}-{s}.jpg")
+    return k
+def cover(data):
+    """A picture next to the game. One that isn't square is shown whole, on a blurred copy of itself"""
+    k = short(b"c1" + data)
+    if all(os.path.exists(f"{ART}/{k}-{s}.jpg") for s in "sl"): return k
+    im = Image.open(io.BytesIO(data)); im.load(); im = im.convert("RGBA"); bg = Image.new("RGBA", im.size, "#1d1e1e"); bg.alpha_composite(im); im = bg.convert("RGB"); w, h = im.size; n = min(w, h); x, y = (w - n) // 2, (h - n) // 2
+    q = im.crop((x, y, x + n, y + n)).resize((640, 640), Image.LANCZOS)
+    if max(w, h) > n * 1.08: q = q.filter(ImageFilter.GaussianBlur(28)).point(lambda v: int(v * .6)); r = 640 / max(w, h); m = im.resize((max(1, round(w * r)), max(1, round(h * r))), Image.LANCZOS); q.paste(m, ((640 - m.width) // 2, (640 - m.height) // 2))
+    return keep(q, k)
+def icon(head, rom):
+    """A DS game carries a small picture of 32 x 32: used large when there is no cover"""
+    at = struct.unpack_from("<I", head, 0x68)[0]
+    if not 0x200 <= at < rom.size - 0x840: return ""
+    rom.g.seek(at); b = rom.g.read(0x240)
+    if len(b) < 0x240 or struct.unpack_from("<H", b)[0] & 0xff not in (1, 2, 3): return ""
+    pal = [tuple((c >> s & 31) * 255 // 31 for s in (0, 5, 10)) for c in struct.unpack_from("<16H", b, 0x220)]; im = Image.new("RGBA", (32, 32)); used = {}
+    for i in range(1024):
+        t, r = divmod(i, 64); y, x = divmod(r, 8); v = b[0x20 + i // 2] >> 4 * (i & 1) & 15
+        if v: im.putpixel((t % 4 * 8 + x, t // 4 * 8 + y), pal[v] + (255,)); used[pal[v]] = used.get(pal[v], 0) + (max(pal[v]) - min(pal[v]) + 8)
+    if not used: return ""
+    k = short(b"i1" + b[:0x240])
+    if all(os.path.exists(f"{ART}/{k}-{s}.jpg") for s in "sl"): return k
+    c = max(used, key=used.get); bg = Image.new("RGB", (1, 2)); bg.putpixel((0, 0), tuple(int(v * .62 + 22) for v in c)); bg.putpixel((0, 1), tuple(int(v * .22 + 10) for v in c)); q = bg.resize((640, 640), Image.BICUBIC)
+    m = im.resize((384, 384), Image.NEAREST); q.paste(m, (128, 128), m); return keep(q, k)
+def scan():
+    if DRIVE and not os.path.ismount(DRIVE): view.update(games=[], state="drive"); games.clear(); return
+    try: files = {e.name: e for e in os.scandir(DIR) if not e.name.startswith(".") and e.is_file(follow_symlinks=False)}
+    except FileNotFoundError: view.update(games=[], state="ok"); games.clear(); return
+    except OSError: view.update(games=[], state="drive"); games.clear(); return
+    index = load(INDEX, {}); was = json.dumps(index, sort_keys=True); new = {}; out = []; now = time.time(); used = set(); there = {}; view["soon"] = False
+    for n in files:
+        stem, ext = os.path.splitext(n)
+        if ext.lower() in PICS: there.setdefault(stem.casefold(), n)
+    for n in sorted(files, key=str.casefold):
+        stem, ext = os.path.splitext(n)
+        if ext.lower() not in KIND and ext.lower() != ".zip": continue
+        try:
+            s = files[n].stat(follow_symlinks=False); key = [s.st_mtime_ns, s.st_size]; had = index.get(n)
+            if not had or had["key"] != key:
+                if now - s.st_mtime < 15 and now - s.st_ctime < 15: view["soon"] = True; continue   # still being copied: next round
+                had = {"key": key}
+                try:
+                    with Rom(files[n].path) as r:
+                        h = hashlib.sha256(); head = b""
+                        for b in r.parts(): head = head or b[:0x200]; h.update(b)
+                        had.update(id=h.hexdigest()[:16], kind=KIND[r.kind], size=r.size, icon="")
+                        if had["kind"] == "ds" and len(head) == 0x200:
+                            try: had["icon"] = icon(head, r)
+                            except Exception as x: print("No picture in", ascii(n), type(x).__name__, flush=True)
+                except (ValueError, KeyError, NotImplementedError, RuntimeError, zipfile.BadZipFile) as x: had["why"] = str(x)[:80] or type(x).__name__; print("Left out:", ascii(n), had["why"], flush=True)
+                index[n] = had
+            if "id" not in had or had["id"] in new: continue
+            c = had["icon"]; p = there.get(stem.casefold())
+            if p:
+                ps = files[p].stat(follow_symlinks=False); pk = (ps.st_mtime_ns, ps.st_size); old = pics.get(p)
+                if old and old[0] == pk: c = old[1] or c
+                elif now - ps.st_mtime >= 5 or now - ps.st_ctime >= 5:
+                    try: k = cover(open(files[p].path, "rb").read(30 << 20))
+                    except Exception as x: k = ""; print("A cover could not be read:", ascii(p), type(x).__name__, flush=True)
+                    pics[p] = (pk, k); c = k or c
+            if c and not os.path.exists(f"{ART}/{c}-l.jpg"): index.pop(n); pics.pop(p, None); c = ""   # made again next time
+            used.add(c); new[had["id"]] = (files[n].path, had["size"], s.st_mtime_ns); ext = {"ds": "nds"}.get(had["kind"], had["kind"])
+            out.append({"id": had["id"], "t": title(stem), "k": had["kind"], "f": f"{had['id']}-{s.st_mtime_ns // 10**9:x}.{ext}", "c": c})
+        except OSError as x: print("Can't read", ascii(n), type(x).__name__, flush=True)
+    for n in [n for n in index if n not in files]: del index[n]
+    if json.dumps(index, sort_keys=True) != was: write(INDEX, json.dumps(index).encode())
+    for k in [k for k in games if k not in new]: games.pop(k, None)
+    games.update(new); view.update(games=sorted(out, key=lambda g: g["t"].casefold()), state="ok")
+    for f in os.listdir(ART):
+        if f.split("-")[0] not in used: os.unlink(f"{ART}/{f}")
+def clock():
+    while True:
+        try: scan()
+        except Exception as e: print("Reading the folder failed:", type(e).__name__, e, flush=True)
+        time.sleep(min(16 if view.get("soon") else 60, float(E("GAMES_EVERY", "60"))))
+
+# ---- players and saves ----
+class Bad(Exception):
+    def __init__(self, code, text, **more): self.code, self.body = code, {"error": text, **more}
+def people(): return load(PLAYERS, [])
+def spot(p, g): return f"{SAVES}/{p}/{g}"
+def sav(p, g):
+    try: b = open(spot(p, g) + "/sav", "rb").read(); return {"h": short(b), "t": int(os.stat(spot(p, g) + "/sav").st_mtime)}
+    except FileNotFoundError: return None
+def state(p, g):
+    """The exact moment. Its first line says which save and which emulator it belongs to, and has a mark (i) of its own"""
+    try:
+        with open(spot(p, g) + "/state", "rb") as f: d = json.loads(f.readline(300)); d["t"] = int(os.fstat(f.fileno()).st_mtime); return d
+    except (FileNotFoundError, ValueError): return None
+def played(p):
+    o = {}
+    try: l = os.listdir(f"{SAVES}/{p}")
+    except FileNotFoundError: return o
+    for g in l:
+        d = {}
+        for f, k in (("played", "p"), ("sav", "s"), ("state", "r")):
+            try: d[k] = int(os.stat(f"{SAVES}/{p}/{g}/{f}").st_mtime)
+            except FileNotFoundError: pass
+        if d: o[g] = d
+    return o
+def name(v, but=None):
+    n = re.sub(r"\s+", " ", str(v or "")).strip()
+    if not 1 <= len(n) <= 16 or not n.isprintable(): raise Bad(400, "Use 1 to 16 letters")
+    if any(x["n"].casefold() == n.casefold() and x["id"] != but for x in people()): raise Bad(400, "That name is already there")
+    return n
+def player(d):
+    l = people(); do = d.get("do")
+    if do == "add":
+        n = name(d.get("name"))
+        if len(l) >= MOST: raise Bad(400, f"There is room for {MOST} players")
+        used = [x["c"] for x in l]; c = min(COLOURS, key=used.count); l.append({"id": secrets.token_hex(4), "n": n, "c": c}); write(PLAYERS, json.dumps(l).encode()); return l[-1]
+    x = next((x for x in l if x["id"] == d.get("id")), None)
+    if not x: raise Bad(404, "This player isn\u2019t there any more")
+    if do == "name": x["n"] = name(d.get("name"), x["id"])
+    elif do == "remove":
+        l.remove(x)
+        if os.path.isdir(f"{SAVES}/{x['id']}"): os.makedirs(GONE, exist_ok=True); os.replace(f"{SAVES}/{x['id']}", f"{GONE}/{x['id']}-{int(time.time())}"); write(f"{GONE}/{x['id']}.json", json.dumps(x).encode())
+    else: raise Bad(400, "Unknown")
+    write(PLAYERS, json.dumps(l).encode()); return x
+def touch(p, g):
+    os.makedirs(spot(p, g), exist_ok=True)
+    with open(spot(p, g) + "/played", "w"): pass
+def put(p, g, what, b, q):
+    if shutil.disk_usage(STATE).free < 1 << 30: raise Bad(507, "The server\u2019s drive is full")
+    d = spot(p, g); os.makedirs(d, exist_ok=True); now = sav(p, g); h = now["h"] if now else NONE
+    if what == "sav":
+        n = short(b)
+        if n != h:
+            if q.get("base", "") != h and q.get("force") != "1": raise Bad(409, "Played on another device in the meantime", t=now["t"] if now else 0)
+            if now:   # keep the earlier one, but not one for every few seconds of playing
+                o = d + "/old"; os.makedirs(o, exist_ok=True); l = sorted(os.listdir(o))
+                if not l or now["t"] - int(l[-1][:10]) >= 600 or q.get("force") == "1": shutil.copy2(d + "/sav", f"{o}/{int(time.time()):010d}.new"); os.replace(f"{o}/{int(time.time()):010d}.new", f"{o}/{int(time.time()):010d}"); l = sorted(os.listdir(o))
+                for x in l[:-5]: os.unlink(f"{o}/{x}")
+            write(d + "/sav", b)
+        touch(p, g); return {"h": n}
+    v = q.get("v", "")
+    if not re.fullmatch(r"[\w.\-]{1,40}", v): raise Bad(400, "Unknown emulator")
+    i = q.get("i", ""); st = state(p, g)
+    if not re.fullmatch(r"[0-9a-f]{16}", i): raise Bad(400, "Unknown")
+    if q.get("sav", "") != h: raise Bad(409, "Played on another device in the meantime", t=now["t"] if now else 0)
+    if st and st["h"] == h and st.get("i") not in (i, q.get("seen")) and q.get("force") != "1": raise Bad(409, "Played on another device in the meantime", t=st["t"])   # never put an older moment over a newer one
+    write(d + "/state", json.dumps({"h": h, "v": v, "i": i}).encode() + b"\n" + b); touch(p, g); return {"ok": True}
+
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"; timeout = 90
+    def address_string(self): return "goto"
+    def log_message(self, *a): pass
+    def head(self, code, kind, n, **more):
+        self.send_response(code); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(n)); self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in more.items(): self.send_header(k.replace("_", "-"), v)
+        self.end_headers()
+    def out(self, code, b, kind="application/json", **more):
+        if not isinstance(b, bytes): b = json.dumps(b, ensure_ascii=False, separators=(",", ":")).encode()
+        self.head(code, kind, len(b), **{"Cache_Control": "no-store", **more})
+        if self.command != "HEAD": self.wfile.write(b)
+    def do(self, f):
+        try: f()
+        except Bad as e: self.out(e.code, e.body)
+        except (BrokenPipeError, ConnectionError, TimeoutError): self.close_connection = True
+        except Exception as e:
+            print("Failed:", self.command, type(e).__name__, e, flush=True); self.close_connection = True
+            try: self.out(500, {"error": "That didn\u2019t work"})
+            except OSError: pass
+    def do_GET(self): self.do(self.read)
+    do_HEAD = do_GET
+    def do_POST(self): self.do(self.change)
+    do_PUT = do_POST
+    def save(self, p):
+        """/save/PLAYER/GAME[/sav or /state]"""
+        m = re.fullmatch(r"/save/([0-9a-f]{8})/([0-9a-f]{16})(?:/(sav|state))?", p)
+        if not m: raise Bad(404, "Not found")
+        if not any(x["id"] == m[1] for x in people()): raise Bad(404, "This player isn\u2019t there any more", gone=1)
+        return m
+    def read(self):
+        p = urllib.parse.urlsplit(self.path).path
+        if p == "/health": return self.out(200, {"ok": True})
+        if p == "/list": return self.out(200, {**view, "players": [{**x, "g": played(x["id"])} for x in people()]})
+        m = re.fullmatch(r"/art/([0-9a-f]{16})-([sl])", p)
+        if m:
+            try: b = open(f"{ART}/{m[1]}-{m[2]}.jpg", "rb").read()
+            except FileNotFoundError: raise Bad(404, "Not found") from None
+            return self.out(200, b, "image/jpeg", Cache_Control="private, max-age=31536000, immutable")
+        m = re.fullmatch(r"/file/([0-9a-f]{16})-[0-9a-f]+\.(gba|gbc|gb|nds)", p); g = m and games.get(m[1])
+        if g:
+            try: r = Rom(g[0])
+            except (OSError, ValueError, zipfile.BadZipFile): raise Bad(404, "Not found") from None
+            with r:
+                self.head(200, "application/octet-stream", r.size, Cache_Control="private, max-age=86400")
+                if self.command == "HEAD": return
+                left = r.size
+                for b in r.parts(): b = b[:left]; self.wfile.write(b); left -= len(b)
+                if left: self.close_connection = True
+            return
+        m = self.save(p)
+        with lock:
+            if not m[3]: return self.out(200, {"sav": sav(m[1], m[2]), "state": state(m[1], m[2])})
+            try: b = open(f"{spot(m[1], m[2])}/{m[3]}", "rb").read()
+            except FileNotFoundError: raise Bad(404, "Not found") from None
+        self.out(200, b.split(b"\n", 1)[1] if m[3] == "state" else b, "application/octet-stream")
+    def change(self):
+        u = urllib.parse.urlsplit(self.path); q = dict(urllib.parse.parse_qsl(u.query)); self.close_connection = True   # unless everything was read
+        if self.headers.get("X-Home") != "1" or self.headers.get("Host", "").split(":")[0].lower() not in HOSTS: raise Bad(403, "Not allowed")
+        try: n = int(self.headers.get("Content-Length", ""))
+        except ValueError: raise Bad(411, "How long is it?") from None
+        m = self.save(u.path) if self.command == "PUT" else None
+        if m and not m[3]: raise Bad(404, "Not found")
+        if not 0 <= n <= (LIMIT[m[3]] if m else 2000): raise Bad(413, "Too large")
+        b = self.rfile.read(n)
+        if len(b) != n: raise ConnectionError   # broke off half-way: never store half a save
+        self.close_connection = False
+        with lock:
+            if m:
+                self.save(u.path)
+                if not n: raise Bad(400, "Empty")
+                if m[2] not in games and not os.path.isdir(spot(m[1], m[2])): raise Bad(404, "This game isn\u2019t there any more")
+                return self.out(200, put(m[1], m[2], m[3], b, q))
+            try: d = json.loads(b or b"{}"); assert isinstance(d, dict)
+            except (ValueError, AssertionError): raise Bad(400, "Unknown") from None
+            if u.path == "/player": return self.out(200, player(d))
+            if u.path == "/played": m = self.save(f"/save/{d.get('p')}/{d.get('g')}"); (m[2] in games) and touch(m[1], m[2]); return self.out(200, {"ok": True})
+        raise Bad(404, "Not found")
+class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True; request_queue_size = 64
+Srv.handle_error = lambda s, *a: None if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)) else socketserver.BaseServer.handle_error(s, *a)   # a page closed before its answer came is no fault
+if __name__ == "__main__":
+    os.umask(0o077)
+    for d in (ART, SAVES): os.makedirs(d, exist_ok=True)
+    for b, _, fs in os.walk(STATE):
+        for f in fs:
+            if f.endswith(".new"): os.unlink(os.path.join(b, f))   # left by a power cut
+    if not os.path.exists(PLAYERS): write(PLAYERS, json.dumps([{"id": secrets.token_hex(4), "n": FIRST, "c": COLOURS[0]}]).encode())
+    if os.path.exists(SOCK): os.unlink(SOCK)
+    threading.Thread(target=clock, daemon=True).start(); Srv(SOCK, H).serve_forever()

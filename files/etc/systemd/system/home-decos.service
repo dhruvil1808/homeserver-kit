@@ -1,0 +1,32 @@
+[Unit]
+Description=Which device is on which Deco, for the Network page
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/deco-password.cred
+StartLimitIntervalSec=0
+[Service]
+ExecStart=/usr/local/sbin/home-decos run
+User=homedecos
+# may read the list of devices
+SupplementaryGroups=homemap
+LoadCredentialEncrypted=deco-password:/etc/deco-password.cred
+RuntimeDirectory=home-decos
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+Restart=on-failure
+RestartSec=30
+Nice=5
+IPAddressDeny=any
+IPAddressAllow=@@LAN_NET@@
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_NETLINK
+MemoryMax=100M
+[Install]
+WantedBy=multi-user.target

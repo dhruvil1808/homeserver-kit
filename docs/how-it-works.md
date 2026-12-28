@@ -9,7 +9,7 @@ Device away    --> Tailscale (encrypted) --> the same server, the same address
 
 - **Addresses.** `http://goto` only moves you to the encrypted address, the server's Tailscale name. Tailscale gets its certificate from Let's Encrypt. At home, the ad blocker answers that name with the server's home address, so traffic stays at home.
 - **Caddy** (container `goto`) is the only way in to the apps. Their own ports are closed to the home network. The hub's own pages carry a Content-Security-Policy and other security headers (`nosniff`, `X-Frame-Options`, HSTS); the proxied apps keep their own.
-- **Small programs** (`home-system`, `home-cam`, `home-vpn`, `home-extras`, `home-logs`, `home-speed`, `home-music`) listen on sockets in `/run`, not on network ports. Only Caddy's container has those sockets.
+- **Small programs** (`home-system`, `home-cam`, `home-vpn`, `home-extras`, `home-logs`, `home-speed`, `home-music`, `home-games`, `home-print`, `home-passwords`) listen on sockets in `/run`, not on network ports. Only Caddy's container has those sockets.
 - **The computer's own screen** uses plain `http://goto`, which never leaves the machine.
 
 ## Network programs
@@ -24,6 +24,10 @@ Device away    --> Tailscale (encrypted) --> the same server, the same address
 | `home-notify`, `home-watch` | Optional. Reminders, the morning summary and alerts in one Telegram group. They only call out; nothing is opened to the internet |
 | `restart-if-needed` | Optional, with Telegram. See Data, below |
 | `home-music` | Reads names and covers from the files in `/srv/data/music` for the Music page and hands out the songs. It can't change your files and has no network |
+| `home-passwords` | The Passwords page. Changes ask for the System password, or for the server's login password; it tries a new device password before keeping it and never shows one |
+| `home-print` | Optional. Talks to the printer itself (IPP and eSCL). Files are opened by a user without rights that can reach only the home network, and are deleted after printing. A scan can only be opened by the browser tab that made it |
+| `home-games` | Optional. Lists the games in `/srv/data/games`, which it can't change, and keeps the saves in `/var/lib/home-games`. The emulator runs in the browser. Only its page may build code while running, and it can't reach other websites |
+| `home-decos`, `home-router` | Optional. Sign in to the Decos or the router every 5 minutes with the owner's password and read which devices are connected, and the fibre signal. The programs contain only reading requests. They stop after a refused password, so they don't lock the device |
 | `home-logs` | Shows those faults, and the system log, on the Monitors page. It only reads, has no network and can't see your media or `/opt` |
 
 ## Firewall

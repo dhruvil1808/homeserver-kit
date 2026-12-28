@@ -20,6 +20,10 @@ Look at `http://goto/uptime` first. On the server, start with `sudo ./install.sh
 | **Port 53 is in use** | Another DNS program runs: `sudo ss -lunp 'sport = :53'` |
 | **No Telegram messages** | `systemctl status home-notify home-watch`, then `sudo home-notify test` |
 | **A nightly "no internet" alert** | Your router refreshes its connection. Put the times in `REFRESH` in `files/usr/local/sbin/home-notify` and run `telegram` again |
+| **Print page: the printer doesn't answer** | Check `PRINTER_MAC`, that the printer is on and that AirPrint (IPP) is on in the printer's settings: `cat /etc/home-print.json`, `journalctl -u home-print` |
+| **A game doesn't appear** | It must be a `.gb`, `.gbc`, `.gba`, `.nds` or `.zip` file in the `games` folder. New ones appear within a minute |
+| **Network page doesn't show which devices are where** | Type the Deco or router password at `http://goto/passwords`. Then `journalctl -u home-decos -u home-router` |
+| **The Deco or router reader stopped after a certificate change** | A reset or an update can change it. If you did that yourself: `sudo home-decos trust` or `sudo home-router trust` |
 | **Speed test fails** | `journalctl -u home-speed -u home-speed-test`. It needs a direct way to the internet over IPv4 |
 | **The pages don't open at home when the router is off** | That needs the `failover` step and at least two Wi-Fi units or a camera in your settings, on the same cable network as the server. The internet stays away, of course |
 | **An old device can't open the shared files** | File sharing only accepts encrypted connections (SMB 3). Update the device, or watch through the Movies page |
@@ -34,6 +38,9 @@ Look at `http://goto/uptime` first. On the server, start with `sudo ./install.sh
 | Cable with Wi-Fi backup | `sudo systemctl disable --now home-net`, and `sudo mv /etc/dhcpcd.conf.before-kit /etc/dhcpcd.conf`, then restart |
 | Telegram messages | `sudo systemctl disable --now home-notify home-watch home-health.timer restart-if-needed.timer` |
 | Speed tests | `sudo systemctl disable --now home-speed` |
+| Print page | `sudo systemctl disable --now home-print` |
+| Games page | `sudo systemctl disable --now home-games`. Saves stay in `/var/lib/home-games` |
+| Reading the Decos or router | `sudo systemctl disable --now home-decos home-router; sudo rm -f /etc/deco-password.cred /etc/router-password.cred` |
 | SSH with keys only | `sudo rm /etc/ssh/sshd_config.d/10-keys-only.conf && sudo systemctl reload ssh` |
 | An app | `cd /opt/apps/APP && sudo docker compose down` |
 

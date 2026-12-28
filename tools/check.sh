@@ -8,10 +8,14 @@ echo "Pages, over https"; for x in home system network uptime board music movies
 t "certificate is trusted" "$(curl -s -o /dev/null -w '%{ssl_verify_result}' --resolve "$host:443:$ip" "https://$host/home")" 0
 if on SPEED; then t "/speedtest" "$(page /speedtest)" 200; t "speed test" "$(page /up/speed)" 200; fi
 if on CAMERA; then t "camera refuses without the password" "$(page /cam/stream.html)" 401; fi
+t "/passwords" "$(page /passwords)" 200
+if on PRINTER; then t "/print" "$(page /print)" 200; fi
+if on GAMES; then t "/games" "$(page /games)" 200; fi
 if on VPN; then t "/vpn" "$(page /vpn)" 200; fi
 echo "Changes need the password"
 t "restart without the password" "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST -H 'X-Home: 1' -H 'Content-Type: application/json' -d '{}' --resolve "$host:443:$ip" "https://$host/api/system/check-password")" 401
 t "request from another website" "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST -d '{}' --resolve "$host:443:$ip" "https://$host/api/system/check-password")" 403
+t "a saved password can not be replaced without the System password" "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST -H 'X-Home: 1' -H 'Content-Type: application/json' -d '{"what":"files","new":"not-a-real-one"}' --resolve "$host:443:$ip" "https://$host/api/passwords/change")" 400
 t "the log without the password" "$(page /api/logs/log)" 401
 echo "Ad blocker"; q(){ python3 -I - "$ip" "$1" <<'P'
 import socket,struct,sys

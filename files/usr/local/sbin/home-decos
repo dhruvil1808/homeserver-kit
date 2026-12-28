@@ -1,0 +1,178 @@
+#!/usr/bin/python3 -I
+"""Which device is on which Deco. Signs in to a Deco with the owner's password and only reads: MAY is the complete list of what it can ask,
+anything else is refused here before it is sent. The connection is encrypted, and each Deco is recognised by its certificate before anything is sent.
+  sudo home-decos set     after changing the Deco password: asks for it, tries it, and locks it with the computer's security chip
+  sudo home-decos trust   learns the Decos' certificates again, after a new or reset Deco or a Deco update (/etc/home-decos.json)
+  home-decos run          what the service does: reads every 5 minutes and writes /run/home-decos/decos.json for the Network page (names, no addresses),
+                          and seen.json with addresses, which only home-watch can read
+  sudo home-decos check   reads once and prints how many devices each Deco has, without names or addresses
+The password is only in /etc/deco-password.cred (locked by the chip) and in memory. Nothing here prints it."""
+import base64, getpass, hashlib, http.client, json, os, re, secrets, ssl, subprocess, sys, time, urllib.parse
+E = os.environ.get; CONF = E("DECO_CONF", "/etc/home-map.json"); CRED = E("DECO_CRED", "/etc/deco-password.cred"); HOSTS = E("DECO_HOSTS"); OUT = E("DECO_OUT", "/run/home-decos/decos.json"); EVERY = 300; PINS = E("DECO_PINS", "/etc/home-decos.json")
+MAY = {("login?form=login", "login"), ("admin/device?form=device_list", "read"), ("admin/client?form=client_list", "read"), ("admin/system?form=logout", "logout")}
+class Wrong(Exception): "the password isn't right"
+class Away(Exception): "no Deco answers, or not as expected"
+def aes(key, iv, data, out):
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    c = Cipher(algorithms.AES(key), modes.CBC(iv)); c = c.encryptor() if out else c.decryptor(); return c.update(data) + c.finalize()
+def rsa(data, key):
+    """The usual padding (PKCS 1, version 1.5) with the key the Deco sent"""
+    n, e = (int(x, 16) for x in key); size = (n.bit_length() + 7) // 8; fill = bytes(secrets.randbelow(255) + 1 for _ in range(size - len(data) - 3))
+    if len(fill) < 8: raise Wrong("too long for a Deco")
+    return format(pow(int.from_bytes(b"\0\2" + fill + b"\0" + data, "big"), e, n), "x").zfill(size * 2)
+def https(host): x = ssl.create_default_context(); x.check_hostname = False; x.verify_mode = ssl.CERT_NONE; return http.client.HTTPSConnection(host, timeout=20, context=x)   # they sign their own certificates, so these are compared with PINS instead
+class Deco:
+    """One signed-in visit: with Deco(host, password) as d: d.read(...)"""
+    def __init__(self, host, pw, pin): self.host = host; self.pin = pin; self.pw = pw.encode(); self.stok = self.cookie = ""; self.key, self.iv = (secrets.token_hex(8).encode() for _ in "ab")
+    def post(self, path, body, kind="application/json"):
+        c = https(self.host)
+        try:
+            c.connect()
+            if not self.pin or hashlib.sha256(c.sock.getpeercert(True)).hexdigest() != self.pin: raise Away("a Deco has another certificate than before. If it is new, reset or updated: sudo home-decos trust")
+            c.request("POST", f"/cgi-bin/luci/;stok={self.stok}/{path}", body, {"Content-Type": kind, **({"Cookie": "sysauth=" + self.cookie} if self.cookie else {})}); r = c.getresponse(); b = r.read(4_000_000)
+            m = re.search(r"sysauth=([^;]+)", r.getheader("Set-Cookie") or "")
+            if m: self.cookie = m[1]
+            return json.loads(b)
+        except (OSError, http.client.HTTPException, ValueError) as x: raise Away(f"{type(x).__name__} at {path.split('?')[0]}") from None
+        finally: c.close()
+    def ask(self, path, what, login=False):
+        if (path, what.get("operation")) not in MAY: raise PermissionError("home-decos only reads")
+        t = json.dumps(what).encode(); p = 16 - len(t) % 16; data = base64.b64encode(aes(self.key, self.iv, t + bytes([p]) * p, True)).decode()
+        s = f"h={hashlib.md5(b'admin' + self.pw).hexdigest()}&s={self.seq + len(data)}"
+        if login: s = f"k={self.key.decode()}&i={self.iv.decode()}&{s}"
+        r = self.post(path, urllib.parse.urlencode({"sign": "".join(rsa(s[i:i + 53].encode(), self.sign) for i in range(0, len(s), 53)), "data": data}))
+        if r.get("data"):
+            try: b = aes(self.key, self.iv, base64.b64decode(r["data"]), False); r = json.loads(b[:-b[-1]].decode("utf-8", "ignore"))
+            except (ValueError, IndexError): raise Away("an answer that can't be read") from None
+        if r.get("error_code") == 0: return r.get("result") or {}
+        if login and r.get("error_code") in (-5002, "-5002"):
+            left = (r.get("result") or {}).get("attemptsAllowed"); raise Wrong(f"{left} tries left" if left is not None else "")
+        raise Away(f"error {str(r.get('error_code'))[:20]} at {path.split('?')[0]}")
+    def __enter__(self):
+        k = self.post("login?form=keys", '{"operation":"read"}'); a = self.post("login?form=auth", '{"operation":"read"}')
+        try: self.lock = k["result"]["password"]; self.sign = a["result"]["key"]; self.seq = int(a["result"]["seq"])
+        except (KeyError, TypeError, ValueError): raise Away("no sign-in as expected") from None
+        r = self.ask("login?form=login", {"params": {"password": rsa(self.pw, self.lock)}, "operation": "login"}, True)
+        if not r.get("stok"): raise Away("signed in, but without a session")
+        self.stok = r["stok"]; return self
+    def __exit__(self, *x):
+        try: self.ask("admin/system?form=logout", {"operation": "logout"})
+        except (Away, Wrong): pass
+    def units(self): return [x for x in self.ask("admin/device?form=device_list", {"operation": "read"}).get("device_list") or [] if x.get("mac")]
+    def clients(self, mac): return [x for x in self.ask("admin/client?form=client_list", {"operation": "read", "params": {"device_mac": mac}}).get("client_list") or [] if x.get("mac") and x.get("online")]
+plain = lambda m: re.sub(r"[^0-9a-f]", "", str(m).lower()); same = lambda a, b: plain(a)[4:10] == plain(b)[4:10]   # a Deco's addresses share their middle
+def hosts():
+    if HOSTS: return [(h, h) for h in HOSTS.split(",")]
+    c = json.load(open(CONF)); n = {m[2].lower(): m[1] for m in re.finditer(r"(?m)^(\S+) dev \S+ lladdr (\S+)", subprocess.run(["ip", "-4", "neigh", "show"], capture_output=True, text=True).stdout)}
+    return [(n[d["mac"]], d["mac"]) for d in c["decos"] if d["id"].startswith("deco") and d["mac"] in n]
+def pins():
+    try: return json.load(open(PINS))
+    except (OSError, ValueError): return {}
+def trust(again):
+    """Remembers the certificates of Decos seen for the first time, or with again of all"""
+    p = pins(); new = dict(p)
+    for h, k in hosts():
+        if k in p and not again: continue
+        c = https(h)
+        try: c.connect(); new[k] = hashlib.sha256(c.sock.getpeercert(True)).hexdigest()
+        except OSError: print("A Deco didn't answer and is left as it was")
+        finally: c.close()
+    if new != p:
+        with open(PINS + ".new", "w") as f: json.dump(new, f, indent=1)
+        os.chmod(PINS + ".new", 0o644); os.replace(PINS + ".new", PINS)
+    return sum(new[k] != p.get(k) for k in new)
+def look(pw):
+    """[(the Deco's own entry, [its devices])]. The next Deco is only tried when one doesn't answer, never after a wrong password: they lock after some tries"""
+    why = Away("no Deco found"); known = pins()
+    for h, k in hosts():
+        try:
+            with Deco(h, pw, known.get(k)) as d: return [(u, d.clients(u["mac"])) for u in d.units()]
+        except Away as x: why = x
+    raise why
+def tell(L, shape=False):
+    c = json.load(open(CONF)); known = {plain(d["mac"]): d["name"] for d in c["decos"]}; prt = plain((c.get("printer") or {}).get("mac")); wired = lambda x: x.get("wire_type") == "wired"
+    for u, l in L:
+        name = next((n for m, n in known.items() if 0 <= int(plain(u["mac"]), 16) - int(m, 16) < 8), "Another Deco")
+        print(f"{name}: {len(l)} device{'s' * (len(l) != 1)}, {sum(map(wired, l))} by cable{', the printer is here' if any(plain(x['mac']) == prt for x in l) else ''}")
+    if shape: print("Deco fields:", sorted({k for u, _ in L for k in u})); print("Device fields:", sorted({k for _, l in L for x in l for k in x})); print("Kinds:", sorted({(str(x.get("wire_type")), str(x.get("connection_type")), str(x.get("interface"))) for _, l in L for x in l}))
+def label(x, ours):
+    m = plain(x["mac"])
+    if m in ours: return ours[m]
+    try: n = base64.b64decode(x.get("name") or "", validate=True).decode()
+    except ValueError: n = str(x.get("name") or "")
+    return " ".join("".join(c if c.isprintable() else " " for c in n).split())[:40] or "Unnamed device"
+def summary(L):
+    """{Deco: [[name, how it is connected]]} and where the printer is"""
+    c = json.load(open(CONF)); prt = plain((c.get("printer") or {}).get("mac")); ours = {plain(c[k]["mac"]): c[k]["name"] for k in ("camera", "printer") if c.get(k)}
+    for n in os.listdir("/sys/class/net") if os.path.isdir("/sys/class/net") else ():
+        try: ours[plain(open(f"/sys/class/net/{n}/address").read())] = "Server"
+        except OSError: pass
+    ours.pop("000000000000", None); units = [plain(d["mac"]) for d in c["decos"]]; o = {"time": int(time.time()), "decos": {}, "printer": None}
+    for u, l in L:
+        d = next((d for d in c["decos"] if 0 <= int(plain(u["mac"]), 16) - int(plain(d["mac"]), 16) < 8), None)
+        if not d: continue
+        l = [x for x in l if plain(x["mac"]) not in units]
+        how = lambda x: "Cable" if x.get("wire_type") == "wired" else {"band2_4": "Wi-Fi 2.4 GHz", "band5": "Wi-Fi 5 GHz"}.get(x.get("connection_type"), "Wi-Fi")
+        o["decos"][d["id"]] = sorted(([label(x, ours), how(x)] for x in l), key=lambda q: q[0].lower())
+        for x in l:
+            if plain(x["mac"]) == prt: o["printer"] = [d["id"], how(x)]
+    return o
+def write(o, to=None, mode=0o644):
+    p = to or OUT
+    with open(p + ".new", "w") as f: json.dump(o, f)
+    os.chmod(p + ".new", mode); os.replace(p + ".new", p)
+def note(L):
+    """[address, name, where] of every device, for home-watch's alert about new devices"""
+    c = json.load(open(CONF)); at = lambda u: next((d["name"] for d in c["decos"] if 0 <= int(plain(u["mac"]), 16) - int(plain(d["mac"]), 16) < 8), "a Deco")
+    write({"time": int(time.time()), "seen": [[plain(x["mac"]), label(x, {}), ("the guest Wi-Fi, " if x.get("interface") == "guest" else "") + at(u)] for u, l in L for x in l]}, os.path.join(os.path.dirname(OUT), "seen.json"), 0o640)
+def loop(rounds=-1):
+    """A wrong password ends the service: it must not try again by itself, or the Decos lock. `set` starts it again"""
+    pw = open(os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "deco-password")).read(); said = ""
+    while rounds:
+        t = time.monotonic(); rounds -= 1
+        try:
+            L = look(pw); write(summary(L)); note(L)
+            if said: print("The Decos answer again", flush=True)
+            said = ""
+        except Wrong: write({"time": 0, "wrong": True}); print("The Deco password isn't right any more. Run: sudo home-decos set", flush=True); return
+        except Away as x:
+            if str(x) != said: said = str(x); print("Can't read the Decos:", said, flush=True)   # what was read before stays until home-map finds it too old
+        if rounds: time.sleep(max(5, EVERY - (time.monotonic() - t)))
+def key():
+    """The security chip, or without one a file only the administrator can read. That is weaker: someone holding the drive can open it"""
+    return ["--with-key=tpm2", "--tpm2-pcrs=7"] if subprocess.run(["systemd-creds", "has-tpm2", "--quiet"]).returncode == 0 else ["--with-key=host"]
+def creds(what, path, data=None): return subprocess.run(["systemd-creds", what, *(key() if what == "encrypt" else []), "--name=deco-password", *(["-", path] if what == "encrypt" else [path, "-"])], input=data, capture_output=True)
+def save(pw):
+    """Tries the password once and keeps it only when it works (also used by home-passwords)"""
+    trust(False); why = Away("no Deco found"); known = pins()
+    for h, k in hosts():
+        try:
+            with Deco(h, pw, known.get(k)) as d: d.units(); break
+        except Away as x: why = x
+    else: raise why
+    r = creds("encrypt", CRED + ".new", pw.encode())
+    if r.returncode or creds("decrypt", CRED + ".new").stdout != pw.encode():
+        if os.path.exists(CRED + ".new"): os.unlink(CRED + ".new")
+        raise Away("it is right, but the security chip couldn't lock it")
+    os.chmod(CRED + ".new", 0o600); os.replace(CRED + ".new", CRED)
+def main(a):
+    try:
+        if a == ["set"]:
+            pw = getpass.getpass("The Deco password (nothing shows while you type): ")
+            if not pw: sys.exit("Nothing typed, nothing changed")
+            print("Trying it. This can take a minute."); save(pw); print("It works, and is saved locked.\n"); tell(look(pw))
+            if not HOSTS: subprocess.run(["systemctl", "restart", "home-decos"])
+        elif a == ["run"]: loop()
+        elif a == ["trust"]:
+            print(f"{trust(True)} new or changed")
+            if not HOSTS: subprocess.run(["systemctl", "restart", "home-decos"])
+        elif a in (["check"], ["check", "fields"]):
+            r = creds("decrypt", CRED)
+            if r.returncode: sys.exit("No password saved yet, or the chip can't unlock it. Run: sudo home-decos set")
+            tell(look(r.stdout.decode()), len(a) == 2)
+        else: sys.exit(__doc__)
+    except Wrong as x: sys.exit("The Deco says this password isn't right" + (f" ({x})" if str(x) else "") + ". Nothing is saved.")
+    except Away as x: sys.exit(f"It didn't work: {x}. Nothing was changed.")
+if __name__ == "__main__":
+    if os.geteuid() and not HOSTS and sys.argv[1:] != ["run"]: sys.exit("Run it with sudo")
+    os.umask(0o077); main(sys.argv[1:])

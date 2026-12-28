@@ -2,7 +2,7 @@
 """Lets http://goto/system restart or shut down the server, toggle the host firewall and safe mode,
 set how often things are checked, and set screen brightness and speaker volume. The laptop's own brightness/volume keys are handled here too.
 Listens on a private socket that only the goto (Caddy) container can reach."""
-import ctypes, glob, hashlib, hmac, http.server, json, os, re, select, socketserver, struct, subprocess, threading, time, unicodedata
+import ctypes, glob, hashlib, hmac, http.server, json, os, re, select, socketserver, sys, struct, subprocess, threading, time, unicodedata
 SOCK = "/run/home-system/api.sock"
 HOSTS = {"goto", "@@TS_HOST@@", "goto.internal", "@@LAN_IP@@", "@@NAME@@", "@@TS_IP@@"}
 def run(*a, t=15):
@@ -267,6 +267,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 ok, err, code = pin_guard.check(client(self), lambda: matches(rec, body.get("pin", "")))
                 if not ok: return self.out(code, {"error": err})
             return self.out(200, {"ok": True}) if create(PASS, new) else self.out(409, {"error": "A password is already set"})
+        if self.path == "/check-login":   # home-passwords asks this before it changes the network drive's password
+            ok, err, code = login_guard.check(client(self), lambda: login_ok(body.get("login")))
+            return self.out(200, {"ok": True}) if ok else self.out(code, {"error": err})
         if self.path == "/check-pin":   # unlocking the laptop's screen
             if not own_screen(self): return self.out(403, {"error": "Not allowed"})
             rec = rec_of(PIN)
@@ -303,6 +306,7 @@ class H(http.server.BaseHTTPRequestHandler):
             run("systemctl", "start" if body.get("on") else "stop", "homefw.service"); return self.out(200, self.state())
         self.out(404, {"error": "Not found"})
 class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True; request_queue_size = 64   # the usual 5 turned visitors away when several pages opened at once
+Srv.handle_error = lambda s, *a: None if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)) else socketserver.BaseServer.handle_error(s, *a)   # a page closed before its answer came is no fault
 if os.path.exists(SOCK): os.unlink(SOCK)
 try:
     if not lid_closed(): lit(True)   # never stay dark after a restart of this service

@@ -114,6 +114,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 if not d: self.close_connection = True; return
                 self.wfile.write(d); left -= len(d)
 class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True; request_queue_size = 64
+Srv.handle_error = lambda s, *a: None if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)) else socketserver.BaseServer.handle_error(s, *a)   # a page closed before its answer came is no fault
 if __name__ == "__main__":
     os.umask(0o077); os.makedirs(ART, exist_ok=True)
     if os.path.exists(SOCK): os.unlink(SOCK)

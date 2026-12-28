@@ -1,14 +1,14 @@
 #!/usr/bin/python3 -I
 """Checks the internet, main router and the Decos every 10 seconds (or as chosen in the hub's settings) for the network strip on goto/home.
 Devices are listed in /etc/home-map.json and found by hardware address, so it doesn't matter if their IP changes.
-Writes network.json (states and recent drops only, no addresses).
-Also finds the CCTV camera the same way and writes its current address to camera-ip, which go2rtc reads each time it
+Writes network.json (states, recent drops and, from home-decos and home-router, the names of the devices on each Deco and the router; no addresses).
+Also watches the printer, and finds the CCTV camera the same way and writes its current address to camera-ip, which go2rtc reads each time it
 connects (/opt/apps/go2rtc/camera.sh), and checks that the server's drives are present and writable."""
 import concurrent.futures as cf, glob, json, os, re, socket, subprocess, threading, time
 E = os.environ.get
 CONF = json.load(open(E("MAP_CONF", "/etc/home-map.json"))); OUT = E("MAP_OUT", "/run/home-map/network.json"); LOG = E("MAP_LOG", "/var/lib/home-map/events.json")
 GW, NET = CONF["router"], CONF["router"].rsplit(".", 1)[0] + "."; DECOS = CONF["decos"]
-CAM = CONF.get("camera"); DRIVES = CONF.get("drives", []); CAMOUT = os.path.dirname(OUT) + "/camera-ip"; FIND = DECOS + ([CAM] if CAM else [])
+CAM = CONF.get("camera"); DRIVES = CONF.get("drives", []); CAMOUT = os.path.dirname(OUT) + "/camera-ip"; PRT = CONF.get("printer"); FIND = DECOS + [x for x in (CAM, PRT) if x]
 def run(*a, t=10):
     try: return subprocess.run(a, capture_output=True, text=True, timeout=t)
     except Exception as e: return subprocess.CompletedProcess(a, 1, "", str(e))
@@ -34,9 +34,6 @@ def deco(mac):
     for x in DECOS:
         a = [int(y, 16) for y in x["mac"].split(":")]
         if a[2:5] == b[2:5] and 0 <= b[5] - a[5] < 8: return x["id"]
-def wwid(p):
-    try: return open(p).read().strip()
-    except OSError: return None   # DVD drives have none
 HEARD = {}
 def listen():
     """Decos announce themselves (IEEE 1905, type 0x893a) a few times a second to whatever is on their cable, and don't pass on each other's."""
@@ -55,10 +52,14 @@ def via(lk):
     for d in glob.glob("/sys/class/net/wl*"):
         m = re.search(r"Connected to (\S+)", run("/usr/sbin/iw", "dev", os.path.basename(d), "link").stdout)
         if m and (x := deco(m[1])): return x
+def wwid(f):
+    """A USB stick has no such number and gives an error; that says nothing about the other drives"""
+    try: return open(f).read().strip()
+    except OSError: return None
 def drive(d):
     """Present in the machine, in use, and not switched to read-only by the system after an error."""
     try:
-        if d["wwid"] and not any(wwid(f) == d["wwid"] for f in glob.glob("/sys/block/*/device/wwid") + glob.glob("/sys/block/*/wwid")): return False
+        if d["wwid"] and d["wwid"] not in map(wwid, glob.glob("/sys/block/*/device/wwid") + glob.glob("/sys/block/*/wwid")): return False
         for l in open("/proc/self/mountinfo"):
             a, b = l.rstrip("\n").split(" - ", 1)
             if a.split()[4] == d["mount"]: os.statvfs(d["mount"]); return "rw" in b.split(" ", 2)[2].split(",")
@@ -80,6 +81,45 @@ def rest(t0, miss):
     while (left := (10 if 1 in miss.values() else every()) - (time.monotonic() - t0)) > 0: time.sleep(min(left, 5))
 SAFE = E("MAP_SAFE", "/run/homesafe")
 def item(x, st): return {"id": x["id"], "name": x["name"], **(st.get(x["id"]) or {})}
+SYS = E("MAP_SYS", "/sys"); UDEV = E("MAP_UDEV", "/run/udev/data")
+def rd(p):
+    try: return " ".join("".join(c if c.isprintable() else " " for c in open(p, errors="replace").read(200)).split())
+    except OSError: return ""
+def disk(b):
+    """(name, size) of a USB drive or stick. One of our backup sticks is known by the label of its locked part"""
+    n = int(rd(b + "/size") or 0) * 512 / 1e9; gb = next((x for x in (4, 8, 16, 32, 64, 128, 256, 512) if .85 * x <= n <= 1.03 * x), round(n)); size = f"{gb} GB" if gb < 1000 else f"{n / 1000:.1f} TB".replace(".0 ", " ")
+    labels = [l for d in [b] + glob.glob(b + "/" + os.path.basename(b) + "*") for l in re.findall(r"(?m)^E:ID_FS_LABEL=(.*)$", raw(f"{UDEV}/b{rd(d + '/dev')}"))]
+    return "Backup stick" if "home-backup" in labels else "USB stick" if n < 300 and rd(b + "/removable") == "1" else "USB drive", size if n else "Empty"
+def raw(p):
+    try: return open(p, errors="replace").read(20000)
+    except OSError: return ""
+KIND = {"01": "Sound device", "06": "Phone or camera", "07": "Printer", "0e": "Webcam", "e0": "Bluetooth adapter"}
+def plugged():
+    """[[name, detail, kind, short]] of what is plugged into the server; what is built in isn't listed. The adapter that is in use comes first"""
+    l = []
+    for p in sorted(glob.glob(SYS + "/bus/usb/devices/*-*")):
+        try:
+            if ":" in p or rd(p + "/removable") == "fixed" or rd(p + "/bDeviceClass") == "09" or not rd(p + "/idVendor"): continue
+            made = rd(p + "/manufacturer"); what = rd(p + "/product"); kinds = [(rd(i + "/bInterfaceClass"), rd(i + "/bInterfaceProtocol")) for i in sorted(glob.glob(p + "/*:*"))]
+            for b in glob.glob(p + "/*:*/host*/target*/*/block/*"): n, size = disk(b); l.append([n, ", ".join(x for x in (made[:20], size) if x), "drive" if n == "USB drive" else "stick", size])
+            if glob.glob(p + "/*:*/host*/target*/*/block/*"): continue
+            net = next(iter(glob.glob(p + "/*:*/net/*")), None)
+            if net: c = rd(net + "/carrier") == "1"; l.insert(0 if c else len(l), ["Network adapter", "Cable in" if c else "No cable", "net", "Cable in" if c else "No cable"]); continue
+            hid = {"01": "Keyboard", "02": "Mouse"}; n = next((hid[b] for a, b in kinds if a == "03" and b in hid), None) or next((KIND[a] for a, _ in kinds if a in KIND), None)
+            l.append([n or what[:40] or "USB device", " ".join(x for x in (made, what) if x)[:40] if n else made[:40], "other", "Plugged in"])
+        except (OSError, ValueError): continue
+    l += [["Screen", "HDMI" if "HDMI" in p else "DisplayPort", "screen", "On"] for p in sorted(glob.glob(SYS + "/class/drm/card*-*/status")) if re.search("HDMI|-DP-", p) and rd(p) == "connected"]
+    return l[:20]
+ONDECO = E("MAP_DECOS", "/run/home-decos/decos.json")
+def on_decos():
+    """What home-decos read last, unless that is more than 16 minutes ago"""
+    try: d = json.load(open(ONDECO)); return (d["decos"], d["printer"]) if 0 <= time.time() - d["time"] < 960 else ({}, None)
+    except (OSError, ValueError, KeyError, TypeError): return {}, None
+ONROUTER = E("MAP_ROUTER", "/run/home-router/router.json")
+def on_router():
+    """The devices on the router's own Wi-Fi, from home-router, unless that is more than 16 minutes ago"""
+    try: d = json.load(open(ONROUTER)); return {"on": d["on"], "fibre": d.get("fibre") and {**d["fibre"], "at": d["time"]}} if 0 <= time.time() - d["time"] < 960 else {}
+    except (OSError, ValueError, KeyError, TypeError): return {}
 def load():
     try: return json.load(open(LOG))
     except (OSError, ValueError): return {"state": {}, "events": []}
@@ -96,7 +136,8 @@ def main():
         ok["server"] = bool(lk)
         for d in DRIVES: ok[d["id"]] = drive(d)
         if CAM and ok.get(CAM["id"]): note_camera(where[CAM["id"]])
-        if lk and not all(ok[d["id"]] for d in FIND) and time.monotonic() - swept > 60:   # look for a device whose address changed
+        gone = [d for d in FIND if not ok.get(d["id"])]
+        if lk and gone and time.monotonic() - swept > (600 if gone == [PRT] else 60):   # look for a device whose address changed; a printer is often just switched off
             list(pool.map(lambda i: ping(NET + str(i), 1), range(1, 255))); swept = time.monotonic()
         now = int(time.time()); changed = False
         for k, up in ok.items():
@@ -110,7 +151,8 @@ def main():
             db["events"] = [e for e in db["events"] if now - e["to"] < 7 * 86400][:60]
             with open(LOG + ".new", "w") as f: json.dump(db, f)
             os.replace(LOG + ".new", LOG)
-        d = {"time": now, "safe": safe, "every": every(), "link": lk, "via": via(lk), "internet": st.get("internet"), "router": st.get("router"), "decos": [{"id": x["id"], "name": x["name"], "kind": x.get("kind", "deco"), "short": x.get("short"), "note": x.get("note"), **(st.get(x["id"]) or {})} for x in DECOS], "camera": item(CAM, st) if CAM else None, "drives": [item(x, st) for x in DRIVES], "events": db["events"][:30]}
+        on, prt = on_decos()
+        d = {"time": now, "safe": safe, "every": every(), "link": lk, "via": via(lk), "internet": st.get("internet"), "router": st.get("router") and {**st["router"], **on_router()}, "decos": [{"id": x["id"], "name": x["name"], "kind": x.get("kind", "deco"), "short": x.get("short"), "note": x.get("note"), "on": on.get(x["id"]), **(st.get(x["id"]) or {})} for x in DECOS], "camera": item(CAM, st) if CAM else None, "printer": {**item(PRT, st), "via": prt and prt[0], "how": prt and prt[1]} if PRT else None, "drives": [item(x, st) for x in DRIVES], "plugged": plugged(), "events": db["events"][:30]}
         with open(OUT + ".new", "w") as f: json.dump(d, f)
         os.chmod(OUT + ".new", 0o644); os.replace(OUT + ".new", OUT)
         rest(t0, miss)

@@ -1,0 +1,30 @@
+[Unit]
+Description=Games, players and saves for the games page
+Before=docker.service
+[Service]
+# the games can be read by this account only; it never writes to the drive with the games
+User=@@OWNER@@
+ExecStart=/usr/local/sbin/home-games
+RuntimeDirectory=home-games
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=home-games
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=3
+Nice=5
+MemoryMax=500M
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+InaccessiblePaths=-/run/camera-secrets -/opt/apps
+[Install]
+WantedBy=multi-user.target

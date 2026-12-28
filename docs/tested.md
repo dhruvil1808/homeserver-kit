@@ -2,7 +2,18 @@
 
 The kit was made from a home server in daily use. It is tried on a Debian 13 virtual machine (ARM, 3 GB of memory or less), with a pretend router, phone and camera on a separate network.
 
-## Worked with this version (28 December 2026)
+## Worked with this version (29 December 2026)
+- **Updating a server from the previous version**, with all new parts on (`printer`, `games`, `readers`), then all optional parts off, then on again. `install.sh check` ended with "Everything works" with them on
+- All pages opening without errors in Chrome and in Safari's engine, on a computer and a phone size, with the optional parts on and off
+- Print & Scan against a pretend printer: 113 checks, with PDFs, photos, damaged and wrong files
+- The emulator: every file downloaded and checked, and a small self-made Game Boy game starting in both browsers
+- The programs that read the Decos and the router, against pretend ones, and their alerts
+- The Passwords page refusing a wrong System password, and changing nothing when a camera, Deco or router doesn't answer
+- The Network page at 20 screen sizes and in 31 situations
+
+**Not tested with this version:** removing the kit, and a fresh installation from nothing with the new parts.
+
+## Worked with the version of 28 December, not repeated
 - **Installing everything from nothing** on a fresh Debian 13, except Telegram, swap, the cable with Wi-Fi backup and a VPN country. It took about 5 minutes of computer time, with the three app images already downloaded
 - Everything starting again by itself after a restart, with the encrypted data drive
 - The firewall undoing itself after exactly 3 minutes when nobody confirms it. Before this version it could take up to 4
@@ -32,6 +43,8 @@ The kit was made from a home server in daily use. It is tried on a Debian 13 vir
 - The person-only steps refusing to run without a real terminal
 
 ## Only used on the original server, not tested with the kit
+- A real printer, real Decos and a real H660GM-A router. Other models may answer differently
+- Games for DS, and saves on real phones
 - The look for Jellyfin in `docs/jellyfin.css`, with Jellyfin 12.4
 - Real Telegram messages, and the weekly restart
 - Tailscale after signing in: certificate, exit node, access rules. The test used a stand-in after the sign-in link

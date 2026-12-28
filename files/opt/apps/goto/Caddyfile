@@ -12,8 +12,21 @@
 }
 (apps) {
 	# Apps below keep their own caching, or they would reload everything each time
-	@own not path /movies/* /photos/* /adblocker/* /fonts/* /api/music/art/* /api/music/file/*
+	@own not path /movies/* /photos/* /adblocker/* /fonts/* /games/ejs/* /api/music/art/* /api/music/file/* /api/games/art/* /api/games/file/*
 	header @own Cache-Control "no-store"
+#@if GAMES
+	# Games: the emulators need to build code while running (unsafe-eval, blob). Only here; they can't reach any other site
+	header /games/* {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "no-referrer"
+		Content-Security-Policy "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'self'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; worker-src 'self' blob:; connect-src 'self' blob: data:; form-action 'self'"
+		-Server
+	}
+	header /games/ejs/* Cache-Control "max-age=86400"
+	redir /games/ /games 302
+#@end
 	# Security headers on the hub's own pages only (not the proxied apps or the camera player)
 	@sec not path /movies/* /photos/* /adblocker/* /cam/* /fonts/* /up/*
 	header @sec {
@@ -46,6 +59,10 @@
 	redir @logs /uptime?log 302
 	@speed path_regexp (?i)^/(speed/?|speedtest/.+)$
 	redir @speed /speedtest 302
+#@if PRINTER
+	@scanpage path_regexp (?i)^/scan/?$
+	redir @scanpage /print#scan 302
+#@end
 	@tailscale path_regexp (?i)^/tailscale/?$
 	redir @tailscale https://login.tailscale.com/admin/machines 302
 	@router path_regexp (?i)^/router/?$
@@ -211,6 +228,40 @@
 	handle_path /api/speed/* {
 		reverse_proxy unix//run/home-speed/api.sock
 	}
+	# Passwords (home-passwords, which tries a new camera or Deco password before keeping it)
+	@passwordspage path_regexp (?i)^/passwords?/?$
+	handle @passwordspage {
+		root * /srv
+		rewrite * /passwords.html
+		file_server
+	}
+	handle_path /api/passwords/* {
+		reverse_proxy unix//run/home-passwords/api.sock
+	}
+#@if PRINTER
+	# Print and scan (home-print, which talks to the printer itself and keeps nothing)
+	@printpage path_regexp (?i)^/(print|printer)/?$
+	handle @printpage {
+		root * /srv
+		rewrite * /print.html
+		file_server
+	}
+	handle_path /api/print/* {
+		reverse_proxy unix//run/home-print/api.sock
+	}
+#@end
+#@if GAMES
+	# Games (home-games, which can only read the games and keeps the saves). The playing page is /games/play.html
+	@gamespage path_regexp (?i)^/games$
+	handle @gamespage {
+		root * /srv
+		rewrite * /games.html
+		file_server
+	}
+	handle_path /api/games/* {
+		reverse_proxy unix//run/home-games/api.sock
+	}
+#@end
 	# Music player (home-music, which can only read the songs)
 	@musicpage path_regexp (?i)^/(music|songs)/?$
 	handle @musicpage {

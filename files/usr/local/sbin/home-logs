@@ -3,7 +3,7 @@
 /faults: what home-diag found, in plain words, no password needed (as with Drops on the Network page).
 /log: the server's and the apps' own messages, only after the System password. Website names, passwords and keys are taken out.
 It only reads. Nothing is kept longer than 7 days (journald.conf.d/keep.conf, home-diag)."""
-import glob, hashlib, heapq, hmac, http.client, http.server, json, os, re, socket, socketserver, subprocess, threading, time, urllib.parse
+import glob, hashlib, heapq, hmac, http.client, http.server, json, os, re, socket, socketserver, sys, subprocess, threading, time, urllib.parse
 E = os.environ.get
 SOCK = E("LOGS_SOCK", "/run/home-logs/api.sock"); SYSTEM = "/run/home-system/api.sock"; DIAG = E("LOGS_DIAG", "/var/log/home-diag")
 PASS = E("LOGS_PASS", "/var/lib/home-system/password.json"); COOKIE = "logtok"; WEEK = 7 * 86400
@@ -51,6 +51,12 @@ def boots():
     try: b = json.loads(subprocess.run(["journalctl", "--list-boots", "-o", "json", "--no-pager"], capture_output=True, text=True, timeout=10).stdout)
     except (ValueError, OSError, subprocess.SubprocessError): return []
     return [(x["last_entry"] // 10**6, y["first_entry"] // 10**6) for x, y in zip(b, b[1:])]
+MAP = os.environ.get("LOGS_MAP", "/etc/home-map.json"); NET = os.environ.get("LOGS_NET", "/run/home-map/network.json")
+def quiet(since, now, R):
+    """Breaks of Wi-Fi units that ignore pings, so home-diag can't check them. home-map sees them by their hardware address"""
+    try: q = {x["id"]: x["name"] for x in json.load(open(MAP))["decos"] if x.get("quiet")}; d = json.load(open(NET)); l = [(e["id"], e["from"], e["to"], False) for e in d["events"]] + [(x["id"], x["since"], now, True) for x in d["decos"] if x.get("up") is False and now - d["time"] < 400]
+    except (OSError, ValueError, KeyError, TypeError): return []
+    return [{"from": a, "to": b, "on": next((r[2] for r in reversed(R) if r[0] <= a + 60), "cable"), "title": words(q[i] + " not answering")[0], "area": "net", "now": n, "work": bool(w := [r[4] for r in R if a - 60 <= r[0] <= b + 60]) and all(w)} for i, a, b, n in l if i in q and b >= since]
 def faults(hours):
     now = int(time.time()); since = now - hours * 3600; R = records(since); ev = {}
     for i, (t, F, use, brk, work) in enumerate(R):
@@ -65,6 +71,7 @@ def faults(hours):
             else: e.append({"from": t, "to": t, "on": use, "f": f, "last": t, "work": work})
     L = sorted((x for e in ev.values() for x in e), key=lambda x: (x["from"], x["f"])); last = R[-1][0] if R else 0; out = []
     for x in L: x["title"], x["area"] = words(x.pop("f")); x["now"] = x.pop("last") == last and now - last < 200; x["to"] += 0 if x.pop("exact", False) else 60
+    L = sorted(L + quiet(since, now, R), key=lambda x: x["from"])
     while L:   # when much of the network goes at the same moment it is one fault, not ten
         a = L.pop(0); g = [x for x in L if a["area"] == x["area"] in ("net", "app") and x["from"] - a["from"] <= 70]
         if len(g) >= 2:
@@ -87,11 +94,11 @@ AREAS = {"net": (["home-net", "home-map", "dhcpcd", "wpa_supplicant", "avahi-dae
          "vpn": (["tailscaled", "home-vpn", "proton-use"], ["proton-vpn", "proton-tailscale"]), "ads": (["AdGuardHome"], []),
          "app": (["dockerd", "containerd", "update-apps"], ["jellyfin", "go2rtc"]),
          "sign": (["sshd", "sshd-session", "sshd-auth", "sudo", "su", "login", "systemd-logind", "fail2ban-server", "fail2ban.actions", "polkitd", "smbd"], []),
-         "hub": (["home-system", "home-cam", "home-extras", "home-logs", "home-readings", "home-speed", "home-music", "home-diag", "home-display", "home-fold", "home-lid", "home-touch"], ["goto"])}
+         "hub": (["home-system", "home-cam", "home-extras", "home-logs", "home-readings", "home-speed", "home-music", "home-games", "home-print", "home-passwords", "home-diag", "home-display", "home-fold", "home-lid", "home-touch"], ["goto"])}
 WHERE = {n: a for a, (i, c) in AREAS.items() for n in i + c}
 NAME = {**APP, "AdGuardHome": "Ad blocker", "tailscaled": "Tailscale", "home-vpn": "VPN", "proton-use": "VPN", "kernel": "Linux", "systemd": "Services", "dhcpcd": "Network address", "wpa_supplicant": "Wi-Fi", "home-net": "Cable and Wi-Fi", "home-map": "Network map",
         "sudo": "Admin command", "sshd": "Remote sign-in", "sshd-session": "Remote sign-in", "systemd-logind": "Sign-in", "smbd": "File sharing", "dockerd": "Apps", "containerd": "Apps", "smartd": "Drive health", "CRON": "Schedule", "home-diag": "Fault check",
-        "home-system": "Hub settings", "home-cam": "Cameras page", "home-extras": "Photos and board", "home-logs": "Monitors page", "home-speed": "Speed test", "home-music": "Music", "update-apps": "App updates", "backup-system": "Backup", "avahi-daemon": "Device discovery"}
+        "home-system": "Hub settings", "home-cam": "Cameras page", "home-extras": "Photos and board", "home-logs": "Monitors page", "home-speed": "Speed test", "home-music": "Music", "home-games": "Games", "home-print": "Print & Scan", "home-passwords": "Passwords page", "home-decos": "Deco devices", "home-router": "Router devices", "update-apps": "App updates", "backup-system": "Backup", "avahi-daemon": "Device discovery"}
 HIDE = [(re.compile(r"(?i)\b(bearer|basic) [\w.+/=-]{8,}"), r"\1 <hidden>"), (re.compile(r"(question=\"?;?)[^\s\"\\]+"), r"\1<site>"), (re.compile(r"\b(host|domain|qname|name)=\"?[\w-]+(\.[\w-]+)+\.?\"?"), r"\1=<site>"),
         (re.compile(r"(?i)((?:pass(?:word|wd|phrase)?|secret|token|api_?key|auth_?key|private_?key|preshared_?key|authorization|cookie|pin)[\"']?\s*[=:]\s*[\"']?)(?!<)[^\s\"',;&]{3,}"), r"\1<hidden>"),
         (re.compile(r"tskey-[\w-]+"), "<hidden>"), (re.compile(r"(://[^:/@\s]+:)[^@\s]+@"), r"\1<hidden>@"), (re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]*"), "<hidden>"), (re.compile(r"(?<![\w/+:])(?=[A-Za-z0-9+/]*\d)(?=[A-Za-z0-9+/]*[A-Z])[A-Za-z0-9+/]{40,}={0,2}(?![\w/+])"), "<hidden>")]
@@ -206,6 +213,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if code != 200 or r.get("ok") is not True: return self.out(code if code >= 400 else 503, {"error": r.get("error") or "Wrong password"})
         self.out(200, {"ok": True}, token())
 class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True; request_queue_size = 64   # the usual 5 turned visitors away when several pages opened at once
+Srv.handle_error = lambda s, *a: None if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)) else socketserver.BaseServer.handle_error(s, *a)   # a page closed before its answer came is no fault
 if __name__ == "__main__":
     if os.path.exists(SOCK): os.unlink(SOCK)
     os.umask(0o177); Srv(SOCK, H).serve_forever()

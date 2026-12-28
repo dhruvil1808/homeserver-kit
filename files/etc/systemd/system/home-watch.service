@@ -2,6 +2,13 @@
 Description=Alerts to the Telegram group: power, camera, drives, sign-ins, rain, new movies
 After=network.target home-diag.service srv-data.mount
 [Service]
+# may read which devices the Decos and the router list
+#@if DECOS
+SupplementaryGroups=homedecos
+#@end
+#@if ROUTER_READ
+SupplementaryGroups=homerouter
+#@end
 ExecStart=/usr/local/sbin/home-watch run
 StateDirectory=home-watch
 StateDirectoryMode=0700

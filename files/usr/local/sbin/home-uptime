@@ -2,7 +2,7 @@
 """History for the Monitors page (goto/uptime): was each service up, and how fast did it answer. Every minute (home-uptime.timer).
 Reads home-diag's log, keeps half hours for 400 days in /var/lib/home-uptime/history.db and writes site/uptime.json. Totals only, no visited sites."""
 import datetime as dt, glob, json, os, sqlite3, sys, time
-E = os.environ.get; DB = E("UPTIME_DB", "/var/lib/home-uptime/history.db"); DIAG = E("UPTIME_DIAG", "/var/log/home-diag"); OUT = E("UPTIME_OUT", "/opt/apps/goto/site/uptime.json"); BACKUP = E("UPTIME_BACKUP", "/opt/apps/goto/site/backup.json"); MAP = E("UPTIME_MAP", "/etc/home-map.json")
+E = os.environ.get; DB = E("UPTIME_DB", "/var/lib/home-uptime/history.db"); DIAG = E("UPTIME_DIAG", "/var/log/home-diag"); OUT = E("UPTIME_OUT", "/opt/apps/goto/site/uptime.json"); BACKUP = E("UPTIME_BACKUP", "/opt/apps/goto/site/backup.json"); MAP = E("UPTIME_MAP", "/etc/home-map.json"); ROUTER = E("UPTIME_ROUTER", "/run/home-router/router.json"); NET = E("UPTIME_NET", "/run/home-map/network.json")
 HALF = 1800; KEEP = 400 * 86400
 APPS = {"hub": ("Hub pages", "goto"), "movies": ("Movies", "jellyfin")}
 #@if SPEED
@@ -12,8 +12,8 @@ APPS["speed"] = ("Speed test", "home-speed.service")
 APPS["cams"] = ("Camera player", "go2rtc")
 #@end
 def things():
-    c = json.load(open(MAP)); d = [(x["id"], x["name"]) for x in c["decos"] if not x.get("quiet")]
-    l = [("internet", "Internet"), ("router", "@@ROUTER_NAME@@")] + d + ([("camera", c["camera"]["name"])] if c.get("camera") else []) + [("ads", "Ad blocker")] + [(k, n) for k, (n, _) in APPS.items()]
+    c = json.load(open(MAP)); d = [(x["id"], x["name"]) for x in c["decos"]]
+    l = [("internet", "Internet"), ("fibre", "Fibre line"), ("router", "@@ROUTER_NAME@@")] + d + [(k, c[k]["name"]) for k in ("camera", "printer") if c.get(k)] + [("ads", "Ad blocker")] + [(k, n) for k, (n, _) in APPS.items()]
 #@if DATA_DRIVE
     l.append(("backup", "Backups"))
 #@end
@@ -34,6 +34,14 @@ def add(db, k, t, up, down, ms):
 def connect():
     os.makedirs(os.path.dirname(DB), exist_ok=True); db = sqlite3.connect(DB, timeout=20)
     db.execute("create table if not exists half(thing text,h integer,up real,down real,ms real,n integer,primary key(thing,h)) without rowid"); db.execute("create table if not exists mem(k text primary key,v real)"); db.execute("create table if not exists now(v text)"); return db
+def fibre(now):
+    """[up, signal in dBm] from home-router, or None when it wasn't read lately"""
+    try: d = json.load(open(ROUTER)); f = d["fibre"]; return [bool(f["up"]), f.get("rx")] if 0 <= now - d["time"] < 960 else None
+    except (OSError, ValueError, KeyError, TypeError): return None
+def quiet(now):
+    """{Wi-Fi unit that ignores pings: is it up}, as home-map sees it (by its hardware address)"""
+    try: q = {x["id"] for x in json.load(open(MAP))["decos"] if x.get("quiet")}; d = json.load(open(NET)); return {x["id"]: x["up"] for x in d["decos"] if x["id"] in q and x.get("up") is not None} if d.get("link") and 0 <= now - d["time"] < 400 else {}
+    except (OSError, ValueError, KeyError, TypeError): return {}
 def collect(db, now):
     mem = dict(db.execute("select k,v from mem")); last = mem.get("last", 0); latest = None
     for p in sorted(glob.glob(DIAG + "/20*.jsonl")):
@@ -48,6 +56,12 @@ def collect(db, now):
         try: b = json.load(open(BACKUP)); ok = bool(b.get("ok")) and now - b.get("time", 0) < 30 * 3600
         except (OSError, ValueError): ok = False
         add(db, "backup", now, int(ok), int(not ok), None); mem["backup"] = now
+    f = fibre(now)
+    if f and now - mem.get("fibre", 0) >= 55: add(db, "fibre", now, int(f[0]), int(not f[0]), f[1]); mem["fibre"] = now   # the signal is kept where others keep milliseconds
+    q = quiet(now)
+    if q and now - mem.get("quiet", 0) >= 55:
+        for k, up in q.items(): add(db, k, now, int(up), int(not up), None)
+        mem["quiet"] = now
     db.executemany("insert into mem values(?,?) on conflict(k) do update set v=excluded.v", mem.items()); db.execute("delete from half where h<?", ((now - KEEP) // HALF,))
     return latest
 def cells(now):
@@ -59,8 +73,13 @@ def write(db, now, latest):
     C = cells(now); first = min(c[0][0] for c in C.values()); rows = {}
     for k, h, up, down, ms, n in db.execute("select thing,h,up,down,ms,n from half where h>=?", (first,)): rows.setdefault(k, {})[h] = (up, down, ms, n)
     out = {"time": int(now), "views": {v: [[a * HALF, b * HALF] for a, b in c] for v, c in C.items()}, "things": []}
+    mute = {x["id"] for x in json.load(open(MAP))["decos"] if x.get("quiet")}
     for k, name in things():
         R = rows.get(k, {}); T = {"id": k, "name": name, "v": {}}
+        if k == "fibre":
+            if not R: continue   # no router that can be read
+            T["unit"] = "dBm"
+        if k in mute and not R: continue
         for v, c in C.items():
             down, ms, U, W = [], [], 0, 0
             for a, b in c:
@@ -74,6 +93,7 @@ def write(db, now, latest):
     if latest: st.update({k: [o[3], o[2]] for k, o in latest[1].items()}); st["t"] = latest[0]
     b = rows.get("backup", {}).get(int(now // HALF))
     if b: st["backup"] = [b[1] == 0, None]
+    st["fibre"] = fibre(now) or [None, None]; q = quiet(now); st.update({k: [q.get(k), None] for k in mute})
     db.execute("delete from now"); db.execute("insert into now values(?)", (json.dumps(st),))
     for T in out["things"]: T["up"], T["now"] = st.get(T["id"], [None, None])
     out["seen"] = st.get("t", 0)

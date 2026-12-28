@@ -4,7 +4,7 @@
   kit.py get KEY                            one value, also the ones worked out from this computer
   kit.py put PATH MODE                      fill in files/PATH and install it at /PATH; prints where, if it differed
   kit.py show FILE                          print one of the kit's files with your values filled in
-  kit.py map                                write /etc/home-map.json"""
+  kit.py map                                write /etc/home-map.json and /etc/home-print.json"""
 import glob, grp, ipaddress, json, os, pwd, re, socket, ssl, subprocess, sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); FILE = ROOT + "/settings.env"
 def out(*a):
@@ -45,6 +45,11 @@ ASK = [
  ("CAMERA_USER", "The camera's username", lambda: "homeserver", lambda v: re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", v), "CAMERA"),
  ("CAMERA_PORT", "The camera's RTSP port", lambda: "554", lambda v: 0 < int(v) < 65536, "CAMERA"),
  ("CAMERA_PATH", "The camera's RTSP path (this default suits Hikvision)", lambda: "/Streaming/Channels/102", lambda v: re.fullmatch(r"/[A-Za-z0-9/_.?=&-]*", v), "CAMERA"),
+ ("DECOS", "Are the extra Wi-Fi units TP-Link Decos? Then the server can read which device is on which one, with your Deco password (yes/no)", lambda: "no", yes, "WIFI_UNITS"),
+ ("ROUTER_READ", "Is your router a DZS H660GM-A fibre router? Then the server can read its fibre signal and devices, with the router's password (yes/no)", lambda: "no", yes, None),
+ ("PRINTER", "Print and scan on the home page, with a network printer that supports AirPrint? (yes/no)", lambda: "no", yes, None),
+ ("PRINTER_MAC", "The printer's hardware address", lambda: "", lambda v: re.fullmatch(MAC, v), "PRINTER"),
+ ("GAMES", "A page for playing your own Game Boy, GBA and DS games? Downloads the free emulator EmulatorJS, 5 MB (yes/no)", lambda: "no", yes, None),
  ("SPEED", "Test the internet speed every 6 hours, about 95 GB a month at 300 Mbps? It uses Ookla's Speedtest program, free for personal use: yes means you accept its terms at speedtest.net/about/eula and /privacy (yes/no)", lambda: "no", yes, None),
  ("TELEGRAM", "Send reminders and alerts to a Telegram group? Needs a free bot of your own (yes/no)", lambda: "no", yes, None),
  ("VPN", "Offer a second exit node through a WireGuard VPN such as Proton? (yes/no)", lambda: "no", yes, None),
@@ -82,16 +87,16 @@ def ask(args):
         given[k] = v.strip()
     d = {}
     for k, q, default, check, needs in ASK:
-        if needs and d.get(needs) != "yes": d[k] = ""; continue
+        if needs and d.get(needs, "") in ("", "no"): d[k] = ""; continue
         cur = given.get(k, have.get(k) or default())
         if k in given or quick:
-            if k in ("CAMERA_MAC", "WIFI_UNITS"): cur = re.sub(MAC, lambda m: m[0].lower(), cur, flags=re.I)
+            if k in ("CAMERA_MAC", "PRINTER_MAC", "WIFI_UNITS"): cur = re.sub(MAC, lambda m: m[0].lower(), cur, flags=re.I)
             if not good(check, cur): sys.exit(f"{k} is missing or not valid: '{cur}'. {q}")
             d[k] = cur; continue
         while True:
             v = input(f"{q}{f' [{cur}]' if cur else ''}: ").strip() or cur
             if v.lower() in ("y", "n", "yes", "no"): v = {"y": "yes", "n": "no"}.get(v.lower(), v.lower())
-            if k in ("CAMERA_MAC", "WIFI_UNITS"): v = re.sub(MAC, lambda m: m[0].lower(), v, flags=re.I)
+            if k in ("CAMERA_MAC", "PRINTER_MAC", "WIFI_UNITS"): v = re.sub(MAC, lambda m: m[0].lower(), v, flags=re.I)
             if good(check, v): d[k] = v; break
             print("  That doesn't look right, try again.")
     bad = together(d)
@@ -134,7 +139,7 @@ def value(k):
     if k == "SOUND_CARD":
         ids = re.findall(r"(?m)^\s*\d+ \[(\w+)", read("/proc/asound/cards")); return next((i for i in ids if "HDMI" not in i.upper()), ids[0] if ids else "none")
     if k == "NET_PAGE": return "/speedtest" if s["SPEED"] == "yes" else "/uptime"
-    if k == "OFF_TILES": return json.dumps([t for t, f in (("cameras", "CAMERA"), ("vpn", "VPN"), ("storage", "DATA_DRIVE"), ("screen", "DISPLAY_ON"), ("speed", "SPEED")) if s[f] != "yes"])
+    if k == "OFF_TILES": return json.dumps([t for t, f in (("cameras", "CAMERA"), ("vpn", "VPN"), ("storage", "DATA_DRIVE"), ("screen", "DISPLAY_ON"), ("speed", "SPEED"), ("games", "GAMES"), ("print", "PRINTER")) if s[f] != "yes"])
     return s[k]
 def fill(t, where):
     keep, res = [True], []
@@ -178,10 +183,15 @@ def netmap():
     d = {"router": have["ROUTER_IP"], "decos": decos, "drives": [{"id": "system", "name": "System drive", "wwid": disk_id("/"), "mount": "/"}]}
     if have["CAMERA"] == "yes": d["camera"] = {"id": "camera", "name": "CCTV camera", "mac": have["CAMERA_MAC"]}
     if have["DATA_DRIVE"] == "yes": d["drives"].insert(0, {"id": "data", "name": "Data drive", "wwid": disk_id("/srv/data"), "mount": "/srv/data"})
+    if have["PRINTER"] == "yes":
+        d["printer"] = {"id": "printer", "name": "Printer", "mac": have["PRINTER_MAC"]}
+        note("/etc/home-print.json", {"mac": have["PRINTER_MAC"], "net": have["LAN_IP"].rsplit(".", 1)[0], "ip": ""})
+    if note("/etc/home-map.json", d): print("changed")
+def note(p, d):
     t = json.dumps(d, indent=1) + "\n"
-    if read("/etc/home-map.json") + "\n" != t:
-        with open("/etc/home-map.json", "w") as f: f.write(t)
-        os.chmod("/etc/home-map.json", 0o644); print("changed")
+    if read(p) + "\n" == t: return False
+    with open(p, "w") as f: f.write(t)
+    os.chmod(p, 0o644); return True
 if __name__ == "__main__":
     c, a = (sys.argv[1:2] or [""])[0], sys.argv[2:]
     if c == "ask":

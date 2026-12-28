@@ -3,7 +3,7 @@
 Listens on a private socket that only the goto (Caddy) container can reach.
 Choices and board: /var/lib/home-extras (in the nightly backup). Small photo copies: /var/cache/home-extras (not backed up, remade when missing).
 The original photos are only ever read."""
-import datetime, hashlib, http.client, http.server, json, os, queue, re, secrets, socket, socketserver, threading, time, urllib.parse, urllib.request
+import datetime, hashlib, http.client, http.server, json, os, queue, re, secrets, socket, socketserver, sys, threading, time, urllib.parse, urllib.request
 from PIL import Image, ImageOps
 SOCK = "/run/home-extras/api.sock"; SYSTEM = "/run/home-system/api.sock"
 PHOTOS = "/srv/data/photos"; LIB = "/var/lib/home-extras/"; THUMBS = "/var/cache/home-extras/thumb/"; BIGS = "/var/cache/home-extras/big/"
@@ -389,6 +389,7 @@ class H(http.server.BaseHTTPRequestHandler):
             pick(d["ids"], d["on"]); return self.out(200, {"count": len(chosen)})
         self.out(404, {"error": "Not found"})
 class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True; request_queue_size = 64   # the usual 5 turned visitors away when several pages asked at once
+Srv.handle_error = lambda s, *a: None if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)) else socketserver.BaseServer.handle_error(s, *a)   # a page closed before its answer came is no fault
 for x in (THUMBS, BIGS): os.makedirs(x, exist_ok=True)
 if os.path.exists(SOCK): os.unlink(SOCK)
 for f in (worker, prepare, weather): threading.Thread(target=f, daemon=True).start()

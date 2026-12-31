@@ -43,6 +43,8 @@ Device away    --> Tailscale (encrypted) --> the same server, the same address
 
 The apps' limits matter because a request from an app would otherwise look like the computer's own screen, which may show chosen photos and try the PIN.
 
+The apps' boxes are also locked in: Jellyfin, the home page, the websites and the camera player can't change their own programs or gain more rights, and have no more powers than they need. If a Jellyfin plugin fails with "Read-only file system", that is why.
+
 **Safe mode** (`/etc/homesafe.nft`) is a second set of rules. While it is on, nothing passes between the server or its apps and the internet, and open connections are cut. The ad blocker answers with an error, so devices ask their other DNS server, if they have one.
 
 ## The assistant
@@ -92,4 +94,4 @@ Pages that change something need the header `X-Home` and a known host name, so o
 6. **Alerts come from the server itself.** When it is off, frozen or without internet, nobody is told. Don't rely on it for safety or medicine.
 7. **Everybody in the Telegram group** can cancel restarts and tick off reminders.
 8. Cameras usually send their video unencrypted inside the home.
-9. **Jellyfin accounts are for people you trust.** In versions up to 12.4 somebody with an account can use a crafted profile picture to overload Jellyfin or make it open addresses inside your home ([advisory](https://github.com/jellyfin/jellyfin/security/advisories/GHSA-cf3c-8m59-2vhx)). There was no fixed version on 28 Dec 2026.
+9. **Jellyfin accounts are for people you trust.** In older versions somebody with an account could use a crafted profile picture to overload Jellyfin or make it open addresses inside your home. Jellyfin's own [notice](https://github.com/jellyfin/jellyfin/security/advisories/GHSA-cf3c-8m59-2vhx) says it is fixed since 12.0; the weekly updates keep you on the newest version. This was not tried out here.

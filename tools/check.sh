@@ -27,6 +27,7 @@ P
 }; t "ads are blocked" "$(q doubleclick.net)" 0.0.0.0; t "goto leads here" "$(q goto)" "$ip"; [[ $(q example.com) =~ ^[0-9.]+$ ]]; t "other sites work" $? 0
 echo "Safety"; t "safe mode is ready" "$(nft -c -f /etc/homesafe.nft >/dev/null 2>&1; echo $?)" 0; t "safe mode is off" "$(systemctl is-active homesafe)" inactive; t "firewall" "$(systemctl is-active homefw)" active; t "SSH passwords are off" "$(sshd -T | awk '$1=="passwordauthentication"{print $2}')" no
 t "firewall lets your home network in" "$(nft list chain inet homefw forward | grep -cF "ip saddr $(get LAN_NET) meta l4proto tcp")" 1
+t "Jellyfin is locked in" "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' jellyfin)" "true [ALL] [no-new-privileges:true]"
 for c in jellyfin; do t "$c can't pose as the server's screen" "$(docker exec $c curl -s -m 4 -o /dev/null -w '%{http_code}' "http://$ip/home")" 000; done
 if on DATA_DRIVE; then t "data drive" "$(findmnt -n -o OPTIONS /srv/data | grep -o '^rw')" rw; t "backup" "$(python3 -Ic 'import json;print(json.load(open("/opt/apps/goto/site/backup.json"))["ok"])' 2>/dev/null)" True; fi
 t "Monitors page is up to date" "$(python3 -Ic 'import json,time;print(time.time()-json.load(open("/opt/apps/goto/site/uptime.json"))["seen"]<300)' 2>/dev/null)" True

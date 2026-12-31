@@ -22,5 +22,10 @@ services:
 #@end
       - { type: bind, source: /srv/data, target: /media, read_only: true, bind: { propagation: rslave } }
     mem_limit: 2g
+    # locked in: its program can't be changed, no special powers, and it can't gain any. It writes only to config, cache and /tmp
+    read_only: true
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
 networks:   # a fixed name, because the firewall (/etc/homefw.nft) has rules for it
   default: { driver_opts: { com.docker.network.bridge.name: br-jellyfin } }

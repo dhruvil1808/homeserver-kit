@@ -9,6 +9,7 @@ The kit was made from a home server in daily use. It is tried on a Debian 13 vir
 - **The assistant's gatekeeper**: 442 checks with made-up questions and requests, including forbidden ones
 - **The assistant's lock**: 56 checks. Codex was told to run commands, read files and reach the home network, and nothing worked
 - The `assistant` step with a pretend Telegram and a pretend sign-in; it stops and asks for a person when there is none. The download addresses answer, and the checksums in the kit are the ones GitHub gives for those files
+- Jellyfin locked in: an update of an existing one, a start from nothing, and a made-up film played directly and converted. On the original server also with real films, subtitles and the Intel video chip
 - Websites on port 9000: they open, can't reach the home page's programs, and a request from them to the hub is refused
 
 **Not tested with this version:** a real ChatGPT sign-in and a real answer through the kit's own step, the download inside that step, a fresh installation on an empty Debian, and an ordinary Intel or AMD computer.

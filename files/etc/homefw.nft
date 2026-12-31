@@ -9,13 +9,18 @@ table inet homefw {
     iif "lo" accept
     ct state established,related accept
     ct state invalid drop
+    # Apple devices announce a route to their own smart home network but are no router (lifetime 0). dhcpcd added and removed it every few minutes, and Tailscale checked its connections each time
+    icmpv6 type nd-router-advert @th,48,16 0 drop
     iifname "tailscale0" accept
     meta l4proto { icmp, ipv6-icmp } accept
     udp sport 67 udp dport 68 accept
     udp sport 547 udp dport 546 accept
     udp dport 41641 accept
     # apps in Docker: Jellyfin needs nothing here
-    iifname "br-jellyfin" drop
+    iifname { "br-jellyfin", "br-sites" } drop
+    # the hub needs AdGuard and the camera player, nothing else on the server
+    iifname "br-goto" tcp dport { 1984, 3000 } accept
+    iifname "br-goto" drop
     iifname "br-*" accept
     iifname "docker0" accept
     ip saddr @@LAN_NET@@ tcp dport { 22, 53, 80, 443, 445 } accept
@@ -32,14 +37,32 @@ table inet homefw {
     iifname { "lo", "tailscale0", "docker0" } accept
     # only the hub itself: an app reaching it would look like the laptop's own screen
     iifname "br-*" iifname != "br-goto" oifname "br-goto" drop
+    # the websites only answer visitors
+    iifname "br-sites" drop
+    # the hub gets Jellyfin and the router's page (its status lamp), not the internet or other devices
+    iifname "br-goto" oifname "br-jellyfin" tcp dport 8096 accept
+    iifname "br-goto" ip daddr @@ROUTER_IP@@ tcp dport 443 accept
+    iifname "br-goto" drop
     # Jellyfin gets the internet, not the home network
     iifname "br-jellyfin" ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } drop
     iifname "br-jellyfin" ip6 daddr { fc00::/7, fe80::/10 } drop
     iifname "br-jellyfin" ip6 daddr @home6 drop
     iifname "br-*" accept
     oifname != "docker0" oifname != "br-*" accept
+#@if SITES
+    # from the home network only goto itself and the websites (9000): the apps' own ports (such as 8096) are not encrypted
+    ip saddr @@LAN_NET@@ meta l4proto tcp ct original proto-dst { 80, 443, 9000 } accept
+#@end
+#@if !SITES
     # from the home network only goto itself: the apps' own ports (such as 8096) are not encrypted
     ip saddr @@LAN_NET@@ meta l4proto tcp ct original proto-dst { 80, 443 } accept
+#@end
     drop
+  }
+  # Tailscale hides its visitors behind the server's own address, which the hub takes for the server's own screen.
+  # Taking its mark off again, after its own rule (priority filter), keeps their real 100.x address for the hub
+  chain tailscale_hub {
+    type filter hook forward priority filter + 10; policy accept;
+    iifname "tailscale0" oifname "br-goto" meta mark set meta mark and 0xff00ffff
   }
 }

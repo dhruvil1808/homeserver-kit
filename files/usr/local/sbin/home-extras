@@ -104,13 +104,14 @@ def forecast(lat, lon):
         fc_asks.append(t); got = None
         try:
             at = {"latitude": lat, "longitude": lon, "timezone": "auto"}
-            d = get("api.open-meteo.com", "/v1/forecast", current="temperature_2m,weather_code", hourly="temperature_2m", daily="temperature_2m_max,temperature_2m_min,precipitation_probability_max", forecast_days=5, **at)
+            d = get("api.open-meteo.com", "/v1/forecast", current="temperature_2m,weather_code", hourly="temperature_2m,precipitation_probability", daily="temperature_2m_max,temperature_2m_min,precipitation_probability_max", forecast_days=5, **at)
             try: aqi = round(get("air-quality-api.open-meteo.com", "/v1/air-quality", current="us_aqi", **at)["current"]["us_aqi"])
             except Exception as e: aqi = None; print("air:", type(e).__name__, flush=True)
             h, day, code = d["hourly"], d["daily"], d["current"]["weather_code"]
             after = [(x[11:16], round(v)) for x, v in zip(h["time"], h["temperature_2m"]) if x > d["current"]["time"] and v is not None]
             got = {"temp": round(d["current"]["temperature_2m"]), "sky": next((n for c, n in SKY if code in c), ""), "aqi": aqi, "rain": day["precipitation_probability_max"][0],
-                   "hours": after[1:11:2], "days": [[a, round(b), round(c)] for a, b, c in zip(day["time"], day["temperature_2m_max"], day["temperature_2m_min"])]}
+                   "hours": after[1:11:2], "days": [[a, round(b), round(c)] for a, b, c in zip(day["time"], day["temperature_2m_max"], day["temperature_2m_min"])],
+                   "rain_days": day["precipitation_probability_max"], "rain_hours": [[t, round(v), r] for t, v, r in zip(h["time"], h["temperature_2m"], h["precipitation_probability"]) if t > d["current"]["time"] and v is not None][:24]}   # these two are for the assistant
         except Exception as e: print("forecast:", type(e).__name__, flush=True)
         while len(fc) >= 12 and k not in fc: del fc[min(fc, key=lambda x: fc[x][0])]
         fc[k] = (t, got); return got

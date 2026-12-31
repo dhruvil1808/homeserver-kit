@@ -30,4 +30,6 @@ sudo cat /etc/homeserver-kit/tailscale-policy.hujson
 
 You, the owner, can reach everything. Rules add up, so somebody in two groups gets both. Test with the other person's device before relying on it.
 
+**Websites of your own** (`SITES`) use port 9000. If you pasted the rules before turning them on, look at `sudo cat /etc/homeserver-kit/tailscale-policy.hujson` again and add `9000` where `443` is.
+
 An **exit node** carries all internet traffic of a device. Opening the home page doesn't need one.

@@ -129,6 +129,8 @@ def after():
     if os.uname().release == p["kernel"] and os.path.exists(TRIED): os.unlink(TRIED)
     at = time.strftime("%a %d %b, %H:%M", time.localtime(p["time"])); t = f"Restarted {at} for {p['why']}. " + ("Not right 10 minutes later: " + "; ".join(b) + "." if b else "Everything came back.")
     save(LAST, {"time": int(time.time()), "ok": not b, "text": t}); os.unlink(PENDING)
+    own = [x for x in b if not x.startswith(("app: ", "service: ", "page: "))]   # home-watch tells about these itself
+    if b: t = f"Restarted {at} for {p['why']}. " + ("Not right 10 minutes later: " + "; ".join(own) + "." if own else "Something doesn\u2019t work yet. The alerts in this group say what.")
     for _ in range(6):
         if tell("Server restarted, please look" if b else "Server restarted", t): break
         time.sleep(60)

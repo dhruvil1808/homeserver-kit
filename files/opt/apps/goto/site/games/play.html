@@ -23,8 +23,10 @@ body{padding:0 max(1rem,env(safe-area-inset-left)) max(1rem,env(safe-area-inset-
 /* One game for one player. The save is fetched before the game starts, sent within seconds after the game saves, and the exact moment is kept when the page is left.
    The emulator's own store in the browser is not used, or two players on one device would get each other's saves. */
 const Q=new URLSearchParams(location.search),P=Q.get('p')||'',ID=Q.get('g')||'',V='4.2.3',CORE={gba:['mgba','mGBA','srm'],gb:['mgba','mGBA','srm'],gbc:['mgba','mGBA','srm'],ds:['melonds','melonDS','sav']};
+/* online play and a friend's own game file need a game server that is not part of this kit, so both are off */
+const ON=false,OWN=false,keep1=OWN?Own:Keep,send1=OWN?e=>Own.save(e):sendSave,toHex=a=>[...a].map(x=>x.toString(16).padStart(2,'0')).join(''),fromHex=t=>Uint8Array.from(t.match(/../g)||[],x=>parseInt(x,16));
 const get=k=>{try{return JSON.parse(localStorage.getItem('game-'+k))}catch{return null}},put=(k,v)=>{try{localStorage.setItem('game-'+k,JSON.stringify(v))}catch{}};
-const cover=h=>{$('cov').innerHTML=h;$('cov').hidden=!h},text=t=>cover(`<div class="t">${t}</div>`),out=()=>{gone=true;location.href='/games'};
+const cover=h=>{$('cov').innerHTML=h;$('cov').hidden=!h},text=t=>cover(`<div class="t">${t}</div>`),out=()=>{gone=true;location.href=OWN?'/games/friends.html':'/games'};
 const ask=(h,p,...b)=>new Promise(ok=>{cover(`<div class="card gatec"><h2>${h}</h2><p>${p}</p>${b.map((x,i)=>`<button class="bt ${i?'':'p'}" type="button" data-i="${i}">${x}</button>`).join('')}</div>`);$('cov').onclick=e=>{const x=e.target.closest('[data-i]');if(x){$('cov').onclick=null;ok(+x.dataset.i)}}});
 const same=(a,b)=>{if(!a||!b||a.length!==b.length)return a===b;for(let i=0;i<a.length;i++)if(a[i]!==b[i])return false;return true},blank=a=>{const v=a[0];return(v===255||v===0)&&a.every(x=>x===v)};
 let g,path,seenI='',ack=null,h='none',n=Date.now(),started=false,gone=false,stopped=false,leaving=false,resumed=false;const E=()=>window.EJS_emulator,GM=()=>E()&&E().gameManager;
@@ -33,49 +35,62 @@ const bytes=async what=>{const r=await fetch(`/api/games/save/${P}/${ID}/${what}
 const T=t=>new Date(t*1000).toLocaleString('en-GB',{weekday:'short',hour:S.h24?'2-digit':'numeric',minute:'2-digit',hour12:!S.h24});
 const other=(t)=>ask('Played on another device too',`The server has a save from ${t?T(t):'another device'}. Which one do you want to go on with?`,'The one on the server','The one on this device');
 
-(async()=>{let l;try{l=await get2('/api/games/list',15000)}catch{await ask('Can\u2019t reach the server','The game and your saves are there.','Back');return out()}
+(async()=>{if(ON&&!await wifi())return out();
+ if(OWN){const o=await Own.game(ID);if(!o){await ask('Choose your game again','It isn\u2019t on this device any more.','Back');return out()}g={id:ID,t:o.t,k:'ds',f:o.t+'.nds',url:URL.createObjectURL(o.file)};document.title=g.t;$('ti').textContent=g.t;const v=await Own.sav(ID);if(v){ack=v;h='own'}const m=await Own.me();net(m.name,m.mac,m.id);return start(v,null)}
+ let l;try{l=await get2('/api/games/list',15000)}catch{await ask('Can\u2019t reach the server','The game and your saves are there.','Back');return out()}
  g=l.games.find(x=>x.id===ID);if(!g||!l.players.some(x=>x.id===P)){await ask(g?'Choose who is playing':'This game isn\u2019t there any more',g?'This player isn\u2019t there any more.':'Your saves are kept.','Back');return out()}
  document.title=g.t;$('ti').textContent=g.t;
  /* first what this device still has to send */
  const left=await Keep.get(P+'/'+ID);if(left){text('Sending your last save');let r=await sendSave(left);if(r.is==='other'){if(await other(r.t))r=await sendSave(left,true);else{await Keep.del(left);r={is:'ok'}}text('Loading')}if(r.is==='away'){await ask('Can\u2019t save on the server',r.why||'Your last save is safe on this device. Try again in a moment.','Back');return out()}}
  let sav=null,st=null;try{const m=await get2(`/api/games/save/${P}/${ID}`,15000);seenI=m.state&&m.state.i||'';if(m.sav){sav=await bytes('sav');h=m.sav.h;ack=sav}
-  if(m.state&&m.state.h===h&&m.state.v===CORE[g.k][0]+'-'+V&&Q.get('from')!=='title'){st=await bytes('state');if(st[0]===31&&st[1]===139)st=await zip(st,1)}}catch(e){if(!st&&(!sav&&h!=='none'||e===0||e&&e.name!=='TypeError')){await ask('Can\u2019t get your save','To be safe, the game isn\u2019t started without it. Try again in a moment.','Back');return out()}st=null}
+  if(m.state&&m.state.h===h&&m.state.v===CORE[g.k][0]+'-'+V&&Q.get('from')!=='title'&&!ON){st=await bytes('state');if(st[0]===31&&st[1]===139)st=await zip(st,1)}}catch(e){if(!st&&(!sav&&h!=='none'||e===0||e&&e.name!=='TypeError')){await ask('Can\u2019t get your save','To be safe, the game isn\u2019t started without it. Try again in a moment.','Back');return out()}st=null}
+ if(ON)try{net(l.players.find(x=>x.id===P).n,dsOnline.address(P),(await get2('/api/games/online/'+P,15000)).id)}catch{await ask('Can\u2019t reach the server','Try again in a moment.','Back');return out()}
  start(sav,st)})();
 
+/* ---- online ---- */
+let fw=null,idWas='',idBusy=false,base='';
+async function wifi(){if(!document.createElement('canvas').getContext('webgl2')){await ask('Not on this device','Online play needs a newer browser.','Back');return false}
+ try{const r=await fetch('/api/online/status',{cache:'no-store',signal:AbortSignal.timeout(8000)}),s=await r.json();if(s.players<s.most)return true;await ask('It\u2019s full',`${s.most} players are online already.`,'Back')}catch{await ask('Online play isn\u2019t available','The game server doesn\u2019t answer. Try again in a moment.','Back')}return false}
+function net(name,mac,id){idWas=id||'';fw=dsOnline.firmware(name,mac,fromHex(idWas));dsOnline.start(up=>{base=up?'Online':'Not connected';tell('')})}
+/* the game writes down who the player is online on the first visit; kept with the player at once, or the friend code is lost */
+async function ident(){if(!ON||idBusy)return;let i;try{i=dsOnline.identity(GM().FS.readFile('/firmware.bin'))}catch{}if(!i||(i=toHex(i))===idWas)return;idBusy=true;try{if(OWN){await Own.me({id:i});idWas=i}else{const[ok]=await send('/api/games/online',{p:P,id:i,was:idWas});if(ok)idWas=i}}catch{}finally{idBusy=false}}
+
+/* browsers keep the emulator for a day: with a new one (another date here) this device gets it at once */
+const BUILD='2026-12-29',fresh=async c=>{if(c!=='melonds'||get('build')===BUILD)return;try{await Promise.all(['cores/reports/melonds.json','cores/melonds-wasm.data'].map(async x=>{const r=await fetch('/games/ejs/'+x,{cache:'reload'});if(!r.ok)throw 0;await r.arrayBuffer()}));put('build',BUILD)}catch{}};
 function start(sav,st){const[core,dir,ext]=CORE[g.k],touch=navigator.maxTouchPoints>0;path=`/data/saves/${dir}/${g.f.replace(/\.[^.]+$/,'')}.${ext}`;
  const mk=(fs,p)=>{let d='';for(const x of p.split('/').slice(1,-1)){d+='/'+x;try{fs.mkdir(d)}catch{}}};
- Object.assign(window,{EJS_player:'#game',EJS_core:core,EJS_gameUrl:'/api/games/file/'+g.f,EJS_gameName:g.t,EJS_pathtodata:'/games/ejs/',EJS_language:'en-US',EJS_disableAutoLang:false,EJS_color:'#3fae79',EJS_backgroundColor:'#000',EJS_threads:false,EJS_startOnLoaded:true,EJS_disableDatabases:true,
+ Object.assign(window,{EJS_player:'#game',EJS_core:core,EJS_gameUrl:g.url||'/api/games/file/'+g.f,EJS_gameName:g.t,EJS_pathtodata:'/games/ejs/',EJS_language:'en-US',EJS_disableAutoLang:false,EJS_color:'#3fae79',EJS_backgroundColor:'#000',EJS_threads:false,EJS_startOnLoaded:true,EJS_disableDatabases:true,
   EJS_Buttons:{saveState:false,loadState:false,saveSavFiles:false,loadSavFiles:false,cacheManager:false,netplay:false,cheat:false,exitEmulation:false,contextMenu:false,contextMenuButton:false,rightClick:false},
   EJS_defaultOptions:{lockMouse:'disabled',...(g.k==='ds'?{melonds_touch_mode:'Touch'}:{}),...(touch?{'virtual-gamepad':'enabled'}:{})},   // without its touch setting a DS player takes a finger for a mouse
   EJS_ready(){E().checkStarted=()=>{};EJS_GameManager.prototype.mountFileSystems=async function(){mk(this.FS,'/data/saves/x')};
-   E().on('saveDatabaseLoaded',fs=>{if(sav){mk(fs,path);fs.writeFile(path,sav)}})},
+   E().on('saveDatabaseLoaded',fs=>{if(fw)fs.writeFile('/firmware.bin',fw);if(sav){mk(fs,path);fs.writeFile(path,sav)}})},
   EJS_onGameStart(){go(st)}});
- const s=document.createElement('script');s.src='/games/ejs/loader.js';s.onerror=async()=>{await ask('The game didn\u2019t load','Try again in a moment.','Back');out()};document.body.append(s);
+ const s=document.createElement('script');s.src='/games/ejs/loader.js';s.onerror=async()=>{await ask('The game didn\u2019t load','Try again in a moment.','Back');out()};fresh(core).then(()=>document.body.append(s));
  /* the emulator writes its own mistakes into the picture; the cover must not hide them */
  const w=setInterval(async()=>{if(started)return clearInterval(w);if(E()&&E().failedToStart){clearInterval(w);const a=await ask('The game didn\u2019t start','This file may be damaged, or this device can\u2019t run it.','Try again','Back');if(a)out();else{gone=true;location.reload()}}},500)}
 
 const readSave=()=>{const m=GM();try{m.functions.saveSaveFiles()}catch{}try{const p=m.getSaveFilePath()||path;return m.FS.analyzePath(p).exists?new Uint8Array(m.FS.readFile(p)):null}catch{return null}};
 /* sends what changed. moment: also the exact place in the game. It is first put on this device, in case the page is being closed, then sent; one at a time, in order */
 const mark=()=>[...crypto.getRandomValues(new Uint8Array(8))].map(x=>x.toString(16).padStart(2,'0')).join('');
-let line=Promise.resolve(),last={is:'ok'};function store(moment){if(!started||stopped)return line;const b=readSave(),fresh=b&&b.length&&!same(b,ack)&&!(h==='none'&&blank(b))?b:null;let raw=null;if(moment)try{raw=new Uint8Array(GM().getState())}catch{}
- if(!fresh&&!raw)return line;const e={p:P,g:ID,n:++n,base:h,sav:fresh,own:b&&b.length&&!blank(b)?b:null,state:raw,i:mark(),seen:seenI,v:CORE[g.k][0]+'-'+V};Keep.now(e);
- return line=line.then(async()=>{if(stopped)return last;e.base=h;e.seen=seenI;if(e.sav&&same(e.sav,ack))e.sav=null;if(!e.sav&&!e.state){await Keep.del(e);return last}
-  const done=r=>{h=r.h;if(e.sav)ack=e.sav;if(r.kept)seenI=e.i;last=r},r=last=await sendSave(e);if(r.is==='ok'){done(r);tell(e.sav?'Saved':'')}
+let line=Promise.resolve(),last={is:'ok'};function store(moment){if(!started||stopped)return line;ident();if(ON)moment=false;const b=readSave(),fresh=b&&b.length&&!same(b,ack)&&!(h==='none'&&blank(b))?b:null;let raw=null;if(moment)try{raw=new Uint8Array(GM().getState())}catch{}
+ if(!fresh&&!raw)return line;const e={p:P,g:ID,n:++n,base:h,sav:fresh,own:b&&b.length&&!blank(b)?b:null,state:raw,i:mark(),seen:seenI,v:CORE[g.k][0]+'-'+V};keep1.now(e);
+ return line=line.then(async()=>{if(stopped)return last;e.base=h;e.seen=seenI;if(e.sav&&same(e.sav,ack))e.sav=null;if(!e.sav&&!e.state){await keep1.del(e);return last}
+  const done=r=>{h=r.h;if(e.sav)ack=e.sav;if(r.kept)seenI=e.i;last=r},r=last=await send1(e);if(r.is==='ok'){done(r);tell(e.sav?'Saved':'')}
   else if(r.is==='away'){if(r.h){h=r.h;if(e.sav)ack=e.sav}tell('Not on the server yet')}
   else{stopped=true;hold(true);if(r.is==='gone'){await ask('Not saved',r.why||'This player isn\u2019t there any more.','Back');out()}
    else if(await other(r.t)){text('Saving');const q=await sendSave(e,true);if(q.is==='ok'){done(q);stopped=false;cover('');if(!leaving)hold(false)}else{await ask('Can\u2019t save on the server','It is kept on this device and sent later.','Back');out()}}
    else{await Keep.del(e);gone=true;location.reload()}}return last})}
-let tt1;const tell=t=>{$('s1').textContent=t;clearTimeout(tt1);if(t==='Saved')tt1=setTimeout(()=>{$('s1').textContent=''},4000)};
+let tt1;const tell=t=>{$('s1').textContent=t||base;clearTimeout(tt1);if(t==='Saved')tt1=setTimeout(()=>{$('s1').textContent=base},4000)};
 const hold=x=>{const e=E();if(e&&started&&e.paused!==x)x?e.pause(true):e.play(true)};
 
 function go(st){started=true;if(E().functions)E().functions.exit=[];   // it restarts the game when the page closes, and the moment kept would be the title screen
  for(const x of document.querySelectorAll('.ejs_menu_button'))if(/Context Menu/.test(x.textContent))x.style.display='none';E().menu.close();
- lay();const m=GM();send('/api/games/played',{p:P,g:ID});
+ lay();const m=GM();if(!OWN)send('/api/games/played',{p:P,g:ID});
  const p=m.getSaveFilePath();if(p&&p!==path&&ack){try{const fs=m.FS;let d='';for(const x of p.split('/').slice(1,-1)){d+='/'+x;try{fs.mkdir(d)}catch{}}fs.writeFile(p,ack);m.loadSaveFiles();m.restart()}catch{}}
  if(st)setTimeout(()=>{try{m.loadState(st);resumed=true}catch{}},30);
- pad();sound();keys();if(!navigator.maxTouchPoints&&!pads().length)say(hint());
+ pad();sound();keys();if(ON)say('In the game, choose Nintendo WFC');else if(!navigator.maxTouchPoints&&!pads().length)say(hint());
  /* a save is sent when it has stood still for a moment, or after half a minute of changing */
- let seen=ack,since=0;setInterval(()=>{if(document.hidden||leaving||stopped)return;const b=readSave();if(!b||same(b,ack)||h==='none'&&blank(b)){seen=b;since=0;return}since=since||Date.now();if(same(b,seen)||Date.now()-since>3e4){since=0;store()}seen=b},4000);
+ let seen=ack,since=0;setInterval(()=>{if(document.hidden||leaving||stopped)return;ident();const b=readSave();if(!b||same(b,ack)||h==='none'&&blank(b)){seen=b;since=0;return}since=since||Date.now();if(same(b,seen)||Date.now()-since>3e4){since=0;store()}seen=b},4000);
  /* Safari lets a closing page store nothing, so the moment is never older than half a minute */
  setInterval(()=>{if(!document.hidden&&!leaving&&!stopped&&E()&&!E().paused)store(true)},30000)}
 /* Changed keys count for every game of this player on this device; the emulator alone keeps them for one game only. A key does one thing: the button that had it gets the changed button's old key */

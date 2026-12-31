@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """Faults and logs for http://goto/uptime. Listens on a private socket that only the goto (Caddy) container can reach.
 /faults: what home-diag found, in plain words, no password needed (as with Drops on the Network page).
-/log: the server's and the apps' own messages, only after the System password. Website names, passwords and keys are taken out.
+/log and /problems: the server's and the apps' own messages, one after the other or each kind once, only after the System password. Website names, passwords and keys are taken out.
 It only reads. Nothing is kept longer than 7 days (journald.conf.d/keep.conf, home-diag)."""
 import glob, hashlib, heapq, hmac, http.client, http.server, json, os, re, socket, socketserver, sys, subprocess, threading, time, urllib.parse
 E = os.environ.get
@@ -14,7 +14,7 @@ SAY = {"server has no network": ("The server had no network", "net"), "weak Wi-F
        "all DNS failing": ("Website names couldn\u2019t be looked up", "net"), "camera video port closed": ("The camera gave no picture", "net"), "server's Tailscale offline": ("The server was offline on Tailscale", "vpn"),
        "server exit node not approved": ("The server\u2019s exit node isn\u2019t approved", "vpn"), "proton's Tailscale offline": ("The VPN was offline on Tailscale", "vpn"), "proton exit node not approved": ("The VPN\u2019s exit node isn\u2019t approved", "vpn"),
        "Proton VPN has no internet": ("The VPN had no internet", "vpn"), "server very hot": ("The server was very hot", "srv"), "server low on memory": ("The server was low on memory", "srv")}
-APP = {"jellyfin": "Movies", "goto": "Web pages", "go2rtc": "Camera video", "proton-vpn": "VPN", "proton-tailscale": "VPN (Tailscale)"}
+APP = {"jellyfin": "Movies", "goto": "Web pages", "sites": "Websites", "go2rtc": "Camera video", "proton-vpn": "VPN", "proton-tailscale": "VPN (Tailscale)"}
 def words(f):
     if f in SAY: return SAY[f]
     for end, say in ((" not answering", " didn\u2019t answer"), (" losing packets", " had a bad connection"), (" slow", " was slow")):
@@ -67,7 +67,7 @@ def faults(hours):
                     if e and a - e[-1]["to"] <= 5: x = e[-1]; x.update(to=max(b, x["to"]) if x.get("exact") else b, exact=True, work=x["work"] and work, **{"from": min(a, x["from"])})
                     else: e.append({"from": a, "to": b, "on": use, "f": f, "exact": True, "work": work})
                     e[-1]["last"] = t if b >= t - 5 else 0
-            elif e and t - e[-1]["to"] <= 400 and (f in R[i - 1][1] or "DNS" in f or "VPN" in f): e[-1].update(to=t, last=t, exact=False, work=e[-1]["work"] and work)
+            elif e and t - e[-1]["to"] <= 400 and (f in R[i - 1][1] or "VPN" in f): e[-1].update(to=t, last=t, exact=False, work=e[-1]["work"] and work)
             else: e.append({"from": t, "to": t, "on": use, "f": f, "last": t, "work": work})
     L = sorted((x for e in ev.values() for x in e), key=lambda x: (x["from"], x["f"])); last = R[-1][0] if R else 0; out = []
     for x in L: x["title"], x["area"] = words(x.pop("f")); x["now"] = x.pop("last") == last and now - last < 200; x["to"] += 0 if x.pop("exact", False) else 60
@@ -92,13 +92,13 @@ WARN = r"\[(?:warn|warning|WRN)\]|\blevel=warn|\"level\":\"warn\"|\b(?:WARN|WARN
 reE, reW = re.compile(ERR), re.compile(WARN)
 AREAS = {"net": (["home-net", "home-map", "dhcpcd", "wpa_supplicant", "avahi-daemon", "ifup", "ifdown", "homefw-ipv6", "nft"], []),
          "vpn": (["tailscaled", "home-vpn", "proton-use"], ["proton-vpn", "proton-tailscale"]), "ads": (["AdGuardHome"], []),
-         "app": (["dockerd", "containerd", "update-apps"], ["jellyfin", "go2rtc"]),
+         "app": (["dockerd", "containerd", "update-apps"], ["jellyfin", "go2rtc", "sites"]),
          "sign": (["sshd", "sshd-session", "sshd-auth", "sudo", "su", "login", "systemd-logind", "fail2ban-server", "fail2ban.actions", "polkitd", "smbd"], []),
-         "hub": (["home-system", "home-cam", "home-extras", "home-logs", "home-readings", "home-speed", "home-music", "home-games", "home-print", "home-passwords", "home-diag", "home-display", "home-fold", "home-lid", "home-touch"], ["goto"])}
+         "hub": (["home-system", "home-cam", "home-extras", "home-logs", "home-readings", "home-speed", "home-music", "home-games", "home-ask", "home-codex", "home-print", "home-passwords", "home-diag", "home-display", "home-fold", "home-lid", "home-touch"], ["goto"])}
 WHERE = {n: a for a, (i, c) in AREAS.items() for n in i + c}
 NAME = {**APP, "AdGuardHome": "Ad blocker", "tailscaled": "Tailscale", "home-vpn": "VPN", "proton-use": "VPN", "kernel": "Linux", "systemd": "Services", "dhcpcd": "Network address", "wpa_supplicant": "Wi-Fi", "home-net": "Cable and Wi-Fi", "home-map": "Network map",
         "sudo": "Admin command", "sshd": "Remote sign-in", "sshd-session": "Remote sign-in", "systemd-logind": "Sign-in", "smbd": "File sharing", "dockerd": "Apps", "containerd": "Apps", "smartd": "Drive health", "CRON": "Schedule", "home-diag": "Fault check",
-        "home-system": "Hub settings", "home-cam": "Cameras page", "home-extras": "Photos and board", "home-logs": "Monitors page", "home-speed": "Speed test", "home-music": "Music", "home-games": "Games", "home-print": "Print & Scan", "home-passwords": "Passwords page", "home-decos": "Deco devices", "home-router": "Router devices", "update-apps": "App updates", "backup-system": "Backup", "avahi-daemon": "Device discovery"}
+        "home-system": "Hub settings", "home-cam": "Cameras page", "home-extras": "Photos and board", "home-logs": "Logs page", "home-speed": "Speed test", "home-music": "Music", "home-games": "Games", "home-ask": "Assistant", "home-codex": "Assistant", "home-print": "Print & Scan", "home-passwords": "Passwords page", "home-decos": "Deco devices", "home-router": "Router devices", "update-apps": "App updates", "home-display": "Server\u2019s screen", "backup-system": "Backup", "avahi-daemon": "Device discovery"}
 HIDE = [(re.compile(r"(?i)\b(bearer|basic) [\w.+/=-]{8,}"), r"\1 <hidden>"), (re.compile(r"(question=\"?;?)[^\s\"\\]+"), r"\1<site>"), (re.compile(r"\b(host|domain|qname|name)=\"?[\w-]+(\.[\w-]+)+\.?\"?"), r"\1=<site>"),
         (re.compile(r"(?i)((?:pass(?:word|wd|phrase)?|secret|token|api_?key|auth_?key|private_?key|preshared_?key|authorization|cookie|pin)[\"']?\s*[=:]\s*[\"']?)(?!<)[^\s\"',;&]{3,}"), r"\1<hidden>"),
         (re.compile(r"tskey-[\w-]+"), "<hidden>"), (re.compile(r"(://[^:/@\s]+:)[^@\s]+@"), r"\1<hidden>@"), (re.compile(r"eyJ[\w-]+\.[\w-]+\.[\w-]*"), "<hidden>"), (re.compile(r"(?<![\w/+:])(?=[A-Za-z0-9+/]*\d)(?=[A-Za-z0-9+/]*[A-Z])[A-Za-z0-9+/]{40,}={0,2}(?![\w/+])"), "<hidden>")]
@@ -130,20 +130,21 @@ def stream(args, procs):
     for l in p.stdout:
         try: yield json.loads(l)
         except ValueError: pass
-def log(since, until, show, area, q, limit=300):
+def messages(since, until, show, area, q, st, wait=8):
+    """Every message that fits, newest first: (time, program, part, level, text, rest of a longer message). st tells how far it came and whether time ran out"""
     base = [f"--since=@{since:.6f}", f"--until=@{until:.6f}"]; match = []
     if area in AREAS:
         i, c = AREAS[area]; match = ["SYSLOG_IDENTIFIER=" + x for x in i]
         if c: match += ["+"] + ["CONTAINER_NAME=" + x for x in c]
     esc = re.sub(r"([^\w\s])", r"\\\1", q); find = ["--case-sensitive=no", f"--grep={esc}"] if q else []
     ways = [["-p", "4", *find], ["-p", "5..7", *(find or ["--case-sensitive=yes", f"--grep={ERR}|{WARN}"])]] if show == 0 else [find]
-    procs = []; rows = []; more = {}; same = {}; end = None; slow = threading.Event()
+    procs = []; more = {}; st.update(end=None, slow=False); slow = threading.Event()
     def stop():
         slow.set(); [p.kill() for p in procs]
-    timer = threading.Timer(8, stop); timer.start()
+    timer = threading.Timer(wait, stop); timer.start()
     try:
         for d in heapq.merge(*(stream(base + w + match, procs) for w in ways), key=lambda d: -int(d["__REALTIME_TIMESTAMP"])):
-            t = int(d["__REALTIME_TIMESTAMP"]); app = d.get("CONTAINER_NAME"); who = app or d.get("SYSLOG_IDENTIFIER") or d.get("_COMM") or "?"; raw = text(d.get("MESSAGE")); end = t
+            t = int(d["__REALTIME_TIMESTAMP"]); app = d.get("CONTAINER_NAME"); who = app or d.get("SYSLOG_IDENTIFIER") or d.get("_COMM") or "?"; raw = text(d.get("MESSAGE")); st["end"] = t
             a = WHERE.get(who, "hub" if who.startswith("home-") else "sys")
             if area and a != area: continue
             if not raw.strip(): continue
@@ -152,16 +153,93 @@ def log(since, until, show, area, q, limit=300):
                 more.setdefault(key, []).insert(0, raw); del more[key][:-25]; continue
             s = tidy(who, clean(raw)); lv = 3 if who == "systemd" and d.get("_UID", "0") != "0" else level(int(d.get("PRIORITY") or 6), bool(app), "" if who == "sudo" and "COMMAND=" in raw else clean(raw)); rest = more.pop(key, [])
             if lv > (1, 2, 3)[show]: continue
+            yield t, who, a, lv, s, rest
+    finally:
+        timer.cancel(); [p.kill() for p in procs]; [(p.stdout.close(), p.wait()) for p in procs]; st["slow"] = slow.is_set()
+def log(since, until, show, area, q, limit=300):
+    """The messages one after the other"""
+    rows = []; same = {}; st = {}; full = False; M = messages(since, until, show, area, q, st)
+    try:
+        for t, who, a, lv, s, rest in M:
             if show < 2:   # the same message again within 10 minutes counts up instead of filling the list
                 like = (who, lv, re.sub(r"[0-9a-f]*\d[0-9a-f:.]*", "#", s)[:70]); o = same.get(like)
                 if o and (o.get("first", o["t"]) - t) < 6e8: o["n"] = o.get("n", 1) + 1; o["first"] = t; continue
-            rows.append({"t": t, "who": NAME.get(who, who), "id": who, "area": a, "lv": lv, "s": s[:1500], **({"more": clean("\n".join(rest))[:4000]} if rest else {})})
+            title, note, _ = named(who, s)
+            rows.append({"t": t, "who": NAME.get(who, who), "id": who, "area": a, "lv": lv, "k": ident(who, title), "title": title, **({"note": note} if note else {}), "s": s[:1500], **({"more": clean("\n".join(rest))[:4000]} if rest else {})})
             if show < 2: same[like] = rows[-1]
-            if len(rows) >= limit: break
-        else: end = None if not slow.is_set() else end
-    finally:
-        timer.cancel(); [p.kill() for p in procs]; [(p.stdout.close(), p.wait()) for p in procs]
-    return {"rows": rows, "next": end, "slow": slow.is_set()}
+            if len(rows) >= limit: full = True; break
+    finally: M.close()
+    return {"rows": rows, "next": st["end"] if full or st["slow"] else None, "slow": st["slow"]}
+
+# ---- plain words for the messages this server writes often ----
+DNS = "The ad blocker asks a server on the internet for the address of every website. This usually means that the internet, or the server\u2019s own connection, was gone for a moment."
+WEB = "Movies fetches descriptions and pictures from the internet. What is already there stays; a new film can miss its picture until the next scan."
+USB = "Linux writes this down whenever a drive is connected. Nothing is wrong."
+# program, what the message says, title, explanation, how much it counts (0: only a further line of the same message)
+SAID = [(re.compile(w), re.compile(m), t, n, c) for w, m, t, n, c in (
+    ("AdGuardHome", r"dnsproxy: (exchange failed|response received)", "The ad blocker couldn\u2019t reach its name server", DNS, 1),
+    ("AdGuardHome", r"dnsproxy: responding request", "An answer couldn\u2019t be sent back to a device", "The ad blocker had the answer, but the device couldn\u2019t be reached any more. Devices ask again by themselves.", 1),
+    ("AdGuardHome", r"dnsproxy: reading msg", "A device ended its question to the ad blocker early", "", 1),
+    ("AdGuardHome", r"arpdb: ", "The ad blocker couldn\u2019t list the devices at home", "A small helper program for that isn\u2019t installed. Blocking works without it.", 1),
+    ("AdGuardHome", r"filtering: updating filter", "A block list couldn\u2019t be updated", "The list it already has stays in use, and it tries again later.", 1),
+    ("dockerd", r"failed to query external DNS", "An app couldn\u2019t look up a website\u2019s address", "This usually means that the internet or the ad blocker didn\u2019t answer at that moment.", 1),
+    ("dockerd", r"healthcheck failed", "The check of an app couldn\u2019t run", "", 1),
+    ("dockerd|containerd", r"fsverity|Configuration migrated from version", "Docker mentioned a setting while starting", "It writes this each time it starts. Nothing is wrong.", 1),
+    ("jellyfin", r"Error in TheMovieDb|Tmdb\w+ImageProvider", "Movies couldn\u2019t get something from the internet", WEB, 1),
+    ("jellyfin", r"^\s*(---> )?System\.(Net\.Http\.HttpRequest|IO\.IO|Net\.Sockets\.Socket)Exception", "Movies couldn\u2019t get something from the internet", WEB, 0),
+    ("jellyfin", r"Library folder .* is inaccessible or empty", "A library folder is empty or can\u2019t be opened", "The full message names the folder. An empty one is fine.", 1),
+    ("jellyfin", r"image for .* not found", "A picture in the library is missing", "The full message names it. It was probably moved, renamed or deleted; a library scan clears this up.", 1),
+    ("jellyfin", r"ffprobe failed|FfmpegException|Error in Probe Provider", "Movies couldn\u2019t read a video file", "The file may be damaged, or not finished copying.", 1),
+    ("jellyfin", r"WebSocketConnection", "A screen lost its connection to Movies", "Normal when a phone sleeps or a tab is closed.", 1),
+    ("jellyfin", r"StartupCheck", "Movies was still starting", "", 1),
+    ("goto", r"aborting with incomplete response", "A page or video was closed before it had loaded", "Normal when someone skips ahead or leaves the page.", 1),
+    ("goto", r"exiting; byeee", "The hub was stopped or restarted", "", 1),
+    ("goto", r"dial unix /run/", "A part of the hub was busy or not running", "The full message names it after /run/.", 1),
+    ("goto", r"(dial|read) tcp .* page /up/", "The home page couldn\u2019t reach an app", "It checks whether the apps answer. The app was off or starting, or there was no network. The full message names it after /up/.", 1),
+    ("smbd", r"Denied connection", "File sharing turned a device away", "Only addresses on its list may open the shared folders. The full message shows which address tried.", 1),
+    ("smbd", r"allow_access", "File sharing turned a device away", "Only addresses on its list may open the shared folders. The full message shows which address tried.", 0),
+    ("smbd", r"empty session_table|smbXsrv_session_disconnect", "A file sharing connection ended early", "", 1),
+    ("kernel", r"blocked for more than \d+ seconds", "A program waited very long for a drive", "Often a slow USB stick that was still writing.", 1),
+    ("kernel", r"hung_task_timeout_secs|^\s*Not tainted ", "A program waited very long for a drive", "Often a slow USB stick that was still writing.", 0),
+    ("kernel", r"No Caching mode page|Assuming drive cache|Optimal transfer size", "A drive was connected", USB, 1),
+    ("kernel", r"device not accepting address|not responding to setup address", "A USB device didn\u2019t answer", "It may help to plug it in again.", 1),
+    ("systemd", r"^(\S+)\.service: Failed with result|^Failed to start (\S+)\.service", "{} failed", "", 1),
+    ("dhcpcd", r"no longer a default router", "A router stopped offering IPv6", "", 1),
+    ("dhcpcd", r"DHCP lease expired|^timed out", "The server got no address from the router", "", 1),
+    ("avahi-daemon", r"No NSS support for mDNS", "Device discovery mentioned a setting while starting", "Nothing is wrong.", 1),
+    ("home-display", r":ERROR:", "The browser on the server\u2019s own screen complained", "It writes such messages often. They only matter when the screen looks wrong.", 1),
+    ("uptime-kuma", r"Monitor #\d+ '([^']+)'", "The check of {} failed", "", 1),
+    ("sudo", r"a password is required", "An admin command needed a password", "", 1))]
+def named(who, s):
+    """(title, explanation, how much it counts). Without a rule: the program's own words, without what it puts in front"""
+    for w, m, title, note, c in SAID:
+        if w.fullmatch(who) and (x := m.search(s)): return title.replace("{}", next((g for g in x.groups() if g), "")) if "{}" in title else title, note, c
+    l = s.strip().split("\n")[0]
+    if x := re.search(r'\bmsg="((?:[^"\\]|\\.)*)"', l): l = re.sub(r"\\(.)", r"\1", x[1])
+    l = re.sub(r"^\[\d+:\d+:\d+/[\d.]+:\w+:[^\]]*\]\s*", "", l); l = re.sub(r"^(?:\[(?:\w{3,7}|\d+)\]\s*)*(?:(?:ERROR|WARN(?:ING)?|INFO|DEBUG|NOTICE): )?", "", l); l = re.sub(r"^(?:[A-Z]\w+\.)+\w+: (?=\S)", "", l)
+    return (l.strip() or s.strip() or "Empty message")[:200], "", 1
+def ident(who, title): return hashlib.sha256((who + "\n" + re.sub(r"\S*\d\S*", "#", title)[:70]).encode()).hexdigest()[:12]
+SLOTS, EACH, KINDS = 48, 40, 300
+def problems(since, until, show, area, q):
+    """Every kind of message once: how often, when, and each time it happened. Worst first; normal messages newest first"""
+    G = {}; st = {}; step = (until - since) / SLOTS * 1e6; a0 = since * 1e6; total = [0, 0, 0, 0]; M = messages(since, until, show, area, q, st, 15)
+    for t, who, a, lv, s, rest in M:
+        title, note, c = named(who, s); k = ident(who, title); g = G.get(k)
+        if not g: g = G[k] = {"k": k, "title": title, "note": note, "who": NAME.get(who, who), "id": who, "area": a, "lv": lv, "n": 0, "last": t, "s": "", "bars": [0] * SLOTS, "hit": set(), "each": [], "older": 0}
+        i = max(0, min(SLOTS - 1, int((t - a0) / step))); g["n"] += c; g["bars"][i] += c; g["hit"].add(i); g["lv"] = min(g["lv"], lv); g["first"] = t; total[lv] += c
+        if not g["s"] or (c and not g["main"]): g["s"] = s[:1500]; g["main"] = c; g["more"] = clean("\n".join(rest))[:4000]
+        e = g["each"]
+        if e and e[-1]["from"] - t < 6e8: e[-1]["from"] = t; e[-1]["n"] += c   # less than 10 minutes apart is the same time
+        elif len(e) < EACH: e.append({"from": t, "to": t, "n": c})
+        else: g["older"] += c
+    L = sorted(G.values(), key=lambda g: (g["lv"], -g["n"], -g["last"]) if g["lv"] < 2 else (2, -g["last"], 0))
+    for g in L:
+        for i in g.pop("hit"): g["bars"][i] = max(1, g["bars"][i])
+        g["n"] = max(1, g["n"]); g.pop("main")
+        for e in g["each"]: e["n"] = max(1, e["n"])
+        for x in ("note", "more", "older"):
+            if not g[x]: del g[x]
+    return {"from": since, "to": until, "groups": L[:KINDS], "kinds": len(L), "total": total, "slow": st["slow"], "back": (st["end"] or 0) / 1e6 if st["slow"] else None}
 
 # ---- the password ----
 def token():
@@ -193,12 +271,12 @@ class H(http.server.BaseHTTPRequestHandler):
         if u.path in ("/state", "/health"): return self.out(200, {"passwordSet": os.path.exists(PASS), "authed": allowed(me)})
         try:
             if u.path == "/faults": return self.out(200, faults(max(1, min(168, int(q.get("hours", 24))))))
-            if u.path == "/log":
+            if u.path in ("/log", "/problems"):
                 if not allowed(me): return self.out(401, {"error": "Locked"})
-                now = time.time(); a = max(now - WEEK, float(q.get("from") or now - 86400)); b = min(now + 60, float(q.get("to") or now + 60)); show = int(q.get("show", 0)); area = q.get("area", "")
-                if not a <= b or show not in (0, 1, 2) or area not in ("", "sys", *AREAS): return self.out(400, {"error": "Bad request"})
+                now = time.time(); a = max(now - WEEK, float(q.get("from") or now - 86400)); b = min(now + 60, float(q.get("to") or now + (60 if u.path == "/log" else 0))); show = int(q.get("show", 0)); area = q.get("area", "")
+                if not a < b or show not in (0, 1, 2) or area not in ("", "sys", *AREAS): return self.out(400, {"error": "Bad request"})
                 if not running.acquire(timeout=10): return self.out(503, {"error": "The server is busy. Try again in a moment."})
-                try: return self.out(200, log(a, b, show, area, re.sub(r"[\x00-\x1f]", " ", q.get("q", ""))[:60].strip()))
+                try: return self.out(200, (log if u.path == "/log" else problems)(a, b, show, area, re.sub(r"[\x00-\x1f]", " ", q.get("q", ""))[:60].strip()))
                 finally: running.release()
         except (ValueError, OverflowError): return self.out(400, {"error": "Bad request"})
         self.out(404, {"error": "Not found"})

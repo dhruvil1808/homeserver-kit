@@ -1,0 +1,50 @@
+# Websites on a port of their own, so a page here never counts as a page of the hub (another "origin" for the browser).
+# After a change: sudo docker restart sites
+{
+	auto_https off
+	admin off
+	servers :9000 {
+		protocols h1 h2
+		listener_wrappers {
+			http_redirect
+			tls
+		}
+	}
+}
+(sites) {
+	root * /srv
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Cache-Control "no-cache"
+		-Server
+	}
+	# The list of all websites
+	@list path /
+	handle @list {
+		file_server {
+			browse /etc/caddy/list.html
+			hide .* lost+found "Thumbs.db"
+		}
+	}
+	handle {
+		file_server {
+			hide .* "Thumbs.db"
+		}
+	}
+	handle_errors {
+		root * /etc/caddy/page
+		rewrite * /missing.html
+		file_server {
+			status {err.status_code}
+		}
+	}
+}
+https://@@TS_HOST@@:9000 {
+	tls /certs/cert.pem /certs/key.pem
+	import sites
+}
+# Only for Docker's own check, not published
+http://127.0.0.1:8080 {
+	import sites
+}

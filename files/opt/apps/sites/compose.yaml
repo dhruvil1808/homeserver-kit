@@ -1,0 +1,22 @@
+services:
+  sites:   # simple websites: each folder in "websites" on the data drive is one. goto/sites lists them
+    image: caddy:2-alpine
+    container_name: sites
+    restart: unless-stopped
+    logging: { driver: journald }   # kept 7 days, shown on goto/uptime
+    ports: ["0.0.0.0:9000:9000"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./list.html:/etc/caddy/list.html:ro
+      - ./missing.html:/etc/caddy/page/missing.html:ro
+      - /etc/goto-cert:/certs:ro
+      - { type: bind, source: /srv/data/websites, target: /srv, read_only: true, bind: { create_host_path: false } }
+    healthcheck: { test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"], interval: 60s, timeout: 5s, retries: 3, start_period: 30s, start_interval: 2s }
+    mem_limit: 128m
+    # locked in: can change nothing, has none of root's powers, and the firewall lets it start no connection at all
+    read_only: true
+    tmpfs: ["/data", "/config", "/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+networks:   # a fixed name, because the firewall (/etc/homefw.nft) has rules for it
+  default: { driver_opts: { com.docker.network.bridge.name: br-sites } }

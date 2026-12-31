@@ -11,6 +11,9 @@ APPS["speed"] = ("Speed test", "home-speed.service")
 #@if CAMERA
 APPS["cams"] = ("Camera player", "go2rtc")
 #@end
+#@if SITES
+APPS["sites"] = ("Websites", "sites")
+#@end
 def things():
     c = json.load(open(MAP)); d = [(x["id"], x["name"]) for x in c["decos"]]
     l = [("internet", "Internet"), ("fibre", "Fibre line"), ("router", "@@ROUTER_NAME@@")] + d + [(k, c[k]["name"]) for k in ("camera", "printer") if c.get(k)] + [("ads", "Ad blocker")] + [(k, n) for k, (n, _) in APPS.items()]

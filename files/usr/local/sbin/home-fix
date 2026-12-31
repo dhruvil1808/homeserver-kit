@@ -1,0 +1,9 @@
+#!/bin/sh
+# The only repairs the assistant can offer. Started as home-fix@NAME by home-ask, after the owner pressed Yes.
+case "$1" in
+ jellyfin) exec docker restart jellyfin ;;
+ music|games|print) exec systemctl restart "home-$1" ;;
+ speedtest) exec systemctl kill --kill-whom=main -s USR1 home-speed ;;
+ backup) exec systemctl start --no-block backup-system ;;
+ *) echo "Not on the list"; exit 1 ;;
+esac

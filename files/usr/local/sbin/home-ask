@@ -1,0 +1,630 @@
+#!/usr/bin/python3 -I
+"""The family assistant's gatekeeper. Codex can only ask for what is in TOOLS here; each request is checked here, whatever Codex says.
+  home-ask run           the service. Two doors: door.sock for home-notify (questions, Yes buttons), tools.sock for Codex (TOOLS)
+  home-ask owner         shows a code; whoever sends "/owner CODE" in the family group may press the Yes buttons
+  home-ask on | off      switches the assistant on or off at once (also on the hub: System, Settings, System)
+  home-ask log           what it did: who, what, when. Never the words of the chat
+Never here: passwords, cameras, photos, VPN, router, firewall, deleting. The details of board items (gift ideas) are never passed on."""
+import datetime as dt, difflib, hmac, http.client, http.server, json, os, random, re, secrets, socket, socketserver, subprocess, sys, threading, time, urllib.parse
+E = os.environ.get; RUN = E("ASK_RUN", "/run/home-ask"); STATE = E("ASK_STATE", "/var/lib/home-ask"); SITE = E("ASK_SITE", "/opt/apps/goto/site"); NET = E("ASK_NET", "/run/home-map/network.json")
+BOARD = E("ASK_BOARD", "/run/home-extras/api.sock"); CODEX = E("ASK_CODEX", "/run/home-codex/api.sock"); DATA = E("ASK_DATA", "/srv/data")
+DAY, LIFE, LONGEST = 50, 300, 150   # questions a day; seconds a Yes button works; seconds for one answer
+FIX = {"jellyfin": "Restart Movies (Jellyfin)", "music": "Restart Music", "games": "Restart Games", "print": "Restart Print & Scan", "speedtest": "Run a speed test now", "backup": "Start a backup now"}   # each is a unit home-fix@NAME
+#@if !PRINTER
+del FIX["print"]
+#@end
+#@if !GAMES
+del FIX["games"]
+#@end
+#@if !SPEED
+del FIX["speedtest"]
+#@end
+#@if !DATA_DRIVE
+del FIX["backup"]
+#@end
+lock = threading.RLock(); busy = threading.Lock(); now = {}; waiting = {}; codes = {}
+talks = {}; TALK, KEEP = 600, 5   # the last KEEP questions and answers of each chat, only in memory, forgotten after TALK seconds of silence
+class No(Exception): pass
+def load(p, other=None):
+    try: return json.load(open(p))
+    except (OSError, ValueError): return other
+def write(name, d):
+    p = f"{STATE}/{name}"
+    with os.fdopen(os.open(p + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(d, f)
+    os.replace(p + ".new", p)
+def note(what, who=None):
+    """One line in the record (journal and log.json)"""
+    who = who or now.get("name", "?"); print(f"{who}: {what}", flush=True)
+    with lock: write("log.json", ((load(STATE + "/log.json") or []) + [[int(time.time()), who, what]])[-500:])
+class Unix(http.client.HTTPConnection):
+    def __init__(self, path, wait): super().__init__("goto", timeout=wait); self.path = path
+    def connect(self): self.sock = socket.socket(socket.AF_UNIX); self.sock.settimeout(self.timeout); self.sock.connect(self.path)
+def ask(path, method, url, d=None, wait=15):
+    c = Unix(path, wait)
+    try: c.request(method, url, d and json.dumps(d), {"X-Home": "1", "Content-Type": "application/json"}); r = c.getresponse(); return r.status, json.loads(r.read(2000000) or b"{}")
+    finally: c.close()
+def ago(t): return time.strftime("%a %-d %b %Y %H:%M", time.localtime(t))
+
+# ---- looking ----
+def health():
+    u, r = load(SITE + "/uptime.json") or {}, load(SITE + "/readings.json") or {}
+    if time.time() - u.get("seen", 0) > 900: return {"error": "The monitors have no fresh numbers, so the present state is unknown"}
+    return {"checked": ago(u["seen"]), "things": [{"name": x["name"], "works": x.get("up")} for x in u["things"]], "processor_temperature_c": r.get("temp"), "memory_gb": [r.get("ram_used"), "of", r.get("ram_total")],
+            "running_for_hours": round((r.get("uptime") or 0) / 3600), "vpn": r.get("vpn"), "ads_blocked_today": r.get("blocked"), **({"printer_itself": now["printer"]} if now.get("printer") else {})}
+def in_use():
+    r = load(SITE + "/readings.json") or {}; u = r.get("using")
+    if time.time() - r.get("time", 0) > max(300, 2 * (r.get("every") or 60) + 60) or not isinstance(u, dict): return {"error": "There are no fresh numbers, so it's unknown whether anyone uses the server"}
+    return {"checked": ago(r["time"]), "people_watching_movies_or_shows": r.get("watching", "unknown"), "devices_with_a_hub_or_movie_page_open": u.get("pages"), "devices_connected_to_the_shared_drive": u.get("share"), "of_those_connected_through_tailscale": u.get("tailscale"), "devices_whose_internet_goes_through_the_server": u.get("exit"),
+            "note": "Totals only, of the last 5 minutes. The same device can be in several numbers, so never add them up, and devices aren't people. A computer stays connected to the shared drive without copying anything, so say connected, not using. Leave out what is 0; if all is 0, say that nobody seems to be using it. Through Tailscale often means away from home, but not always. Who it is and what they watch isn't known to you. If asked whether a restart is all right: say who it would interrupt, by these numbers"}
+def storage():
+    r, b = load(SITE + "/readings.json") or {}, load(SITE + "/backup.json") or {}
+    return {"system_drive_gb": {"used": r.get("sys_used"), "total": r.get("sys_total")}, "media_drive_gb": {"used": r.get("data_used"), "total": r.get("data_total")},
+            "backup": {"last": ago(b["time"]), "worked": b.get("ok"), "size_gb": b.get("gb"), "limit_gb": b.get("limit"), "kept": b.get("kept"), "recent": [[ago(t), bool(ok)] for t, ok, _ in b.get("log", [])[-7:]]} if b.get("time") else "unknown", "backup_covers": "the system, not movies and photos"}
+def internet():
+    s, n = load(SITE + "/speed.json") or {}, load(NET) or {}; i = n.get("internet") or {}
+    return {"works": i.get("up"), "since": i.get("since") and ago(i["since"]), "last_speed_test": {"when": s.get("time") and ago(s["time"]), "down_mbps": s.get("down"), "up_mbps": s.get("up")}, "usual": s.get("usual"), "earlier_download_mbps": s.get("hist"),
+            "fibre_line_works": ((n.get("router") or {}).get("fibre") or {}).get("up"), "note": "A speed test measures the server's cable, not the Wi-Fi of a phone"}
+def devices():
+    n = load(NET) or {}
+    if time.time() - n.get("time", 0) > 900: return {"error": "The network list isn't fresh, so it's unknown who is online"}
+    f = lambda x: {"name": x.get("name"), "works": x.get("up"), "devices": [d[:2] for d in x.get("on") or []]}
+    return {"checked": ago(n["time"]), "wifi_units": [f(x) for x in n.get("decos", [])], "main_router": f({"name": "@@ROUTER_NAME@@", **(n.get("router") or {})}), "note": "A sleeping phone can be missing. This doesn't say who is at home. Never answer where a person is, or whether they are at home, from this list."}
+def other():
+    """home-notify's own functions, for what both need"""
+    if "n" not in codes:
+        import importlib.machinery, importlib.util
+        sys.dont_write_bytecode = True; l = importlib.machinery.SourceFileLoader("home_notify", E("ASK_NOTIFY", "/usr/local/sbin/home-notify")); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("home_notify", l)); l.exec_module(m); codes["n"] = m
+    return codes["n"]
+def week(): return {"last_7_days": other().internet_week() or "no numbers", "note": "Pass these lines on as they are, one bullet each"}
+def logs():
+    """home-logs' own way of putting faults into plain words. Only the program is used: its door, /run/home-logs, stays closed here"""
+    if "l" not in codes:
+        import importlib.machinery, importlib.util
+        l = importlib.machinery.SourceFileLoader("home_logs", E("ASK_LOGS", "/usr/local/sbin/home-logs")); m = importlib.util.module_from_spec(importlib.util.spec_from_loader("home_logs", l)); l.exec_module(m); codes["l"] = m
+    return codes["l"]
+def journal(hours, words, *units):
+    """Lines of these services with these words, only to be counted. They never leave this program"""
+    try: return [l for l in subprocess.run([*E("ASK_JOURNAL", "journalctl").split(), "-q", "--no-pager", "-o", "cat", "--since", f"-{hours}h", "-g", words, *units], capture_output=True, text=True, timeout=20).stdout.split("\n") if l]
+    except (OSError, subprocess.SubprocessError): return None
+def moments(hours, words, *units):
+    """[(time, word)] for lines that end in or hold one of the fixed words; nothing else of a line is kept. None: the log can't be read"""
+    try: l = subprocess.run([*E("ASK_JOURNAL", "journalctl").split(), "-q", "--no-pager", "-o", "short-unix", "--since", f"-{hours + 1}h", "-g", words, *units], capture_output=True, text=True, timeout=20).stdout.split("\n")
+    except (OSError, subprocess.SubprocessError): return None
+    return [(float(m[1]), m[2]) for x in l if (m := re.match(rf"(\d{{9,11}}(?:\.\d+)?) \S+ [\w-]+(?:\[\d+\])?: .*?({words})", x, re.A))]
+def cable_off(hours):
+    """When the plug of the server's own network cable had no signal: [(from, to)]. Without the end: it may still be so"""
+    l = moments(hours, r"carrier (?:on|off)$", "_TRANSPORT=kernel"); out = []; off = None
+    if l is None: return None
+    for t, w in l:
+        if w == "carrier off": off = off or t
+        elif off: out.append((off, t)); off = None
+    return out + ([(off, None)] if off else [])
+def clue(x, l, cable, ends, R=()):
+    """What the logs say about the cause of a fault, in fixed words. Only what they really show; nothing when they show nothing"""
+    a, b = x["from"], x["to"]; names = set(x.get("parts") or [x["title"]])
+    if x.get("boot"):
+        if ends is None: return ""
+        return "It was shut down or restarted in the normal way, not by a power cut" if any(a - 120 <= t <= a + 20 for t, _ in ends) else "It stopped suddenly, without shutting down: a power cut, a held power button or a crash"
+    if x["area"] not in ("net", "vpn"): return ""
+    if any(y.get("boot") and a <= y["to"] + 120 and b >= y["from"] - 30 for y in l): return "The server was restarting at that time"
+    hit = [(s, e) for s, e in cable or [] if s <= b + 5 and (e or time.time()) >= a - 10]
+    if hit:
+        n = round(sum((e or time.time()) - s for s, e in hit))
+        return f"The server's own network cable had no signal for {f'{n} seconds' if n < 100 else f'{round(n / 60)} minutes'} in all then"
+    if x["area"] != "net": return ""
+    if names == {"Internet didn\u2019t answer"} and (also := [r["also"] for r in R if isinstance(r.get("also"), dict) and "net2" in r["also"] and a - 5 <= r["t"] <= b + 75]):   # home-diag follows a second address and the provider's first station too
+        gone = lambda k: any(s <= b + 5 and e >= a - 5 for o in also for s, e in o.get(k, ()))
+        if not gone("net2"): return "No real outage: only one of the two addresses on the internet that are used for checking was silent. The other one answered all the time"
+        if any("line" in o for o in also): return "The router and the home network answered, so it wasn't the Wi-Fi at home. " + ("The provider's first station didn't answer either, so it was the line to the internet provider or the provider itself" if gone("line") else "The provider's first station answered, so the line to the house was fine and the fault was further on, at the provider or beyond")
+    if names == {"Internet didn\u2019t answer"} and not any(y is not x and y["area"] == "net" and y["from"] <= b and y["to"] >= a for y in l): return "The router and the home network answered, so it wasn't the Wi-Fi at home. The one address on the internet that is used for checking didn't answer: either the internet line was away, or only that address while the rest of the internet worked. Which one isn't known"
+    if cable is not None and len(names) > 2 and "@@ROUTER_NAME@@ didn\u2019t answer" in names: return "The server's own cable kept its signal. The router and more were out of reach, so it was the router, or the way from the server to it. Which one isn't known"
+    return ""
+DOING = {"movies": "Movies was working: converting a video for somebody who watches, or going through new films", "files": "Files were being copied to or from the shared drive", "backup": "A backup was running", "updates": "Updates were being installed", "admin": "Maintenance: the owner, or a program they let in, was working on the server",
+         "voice": "A voice message was being turned into text", "assistant": "The assistant was working", "games": "Games", "music": "The Music page", "camera": "The camera's video", "printing": "Printing or scanning", "vpn": "Traffic through the server from outside, or the VPN", "speedtest": "A speed test", "adblock": "The ad blocker", "pages": "The hub's pages", "apps": "Apps starting or being replaced", "checks": "The server's own checks", "system": "Linux itself, for example the encryption of the drives while files are copied"}
+def why_hot(R, t):
+    """What the server was busy with around that time, from home-diag's own notes: fixed words and percentages"""
+    l = [r["heat"] for r in R if isinstance(r.get("heat"), dict) and t - 120 <= r["t"] <= t + 75]
+    if not l: return "What the server was doing then wasn't noted down, so the cause isn't known"
+    by = {}
+    for h in l:
+        for k, v in (h.get("by") or {}).items():
+            if k in DOING: by[k] = max(by.get(k, 0), int(v))
+    top = [f"{DOING[k]} ({v}% of the processor)" for k, v in sorted(by.items(), key=lambda x: -x[1])[:3] if v >= 3]
+    if max(int(h.get("gpu") or 0) for h in l) >= 15: top.insert(0, "The video chip was working" + (": Movies was converting a video" if by.get("movies") else ""))
+    return top or "The processor had little to do. If it was hot all the same, the fan, blocked or dusty vents or a hot room are worth checking"
+def slim(r): return {k: r[k] for k in ("t", "temp", "heat", "also", "use", "lookups", "slow") if r.get(k) is not None}   # a week of whole records is too much to hold
+def events(f, R, hours, a=0, b=9e12):
+    """The faults between two times, newest first, with what is known about the cause"""
+    cable = cable_off(hours); ends = moments(hours, r"Reached target (?:reboot|poweroff|halt)", "_PID=1"); n = other(); out = []
+    for x in f["faults"]:
+        if x["to"] < a or x["from"] > b: continue
+        e = {"what": x["title"], "from": ago(x["from"]), "lasted": "still going on" if x.get("now") else f"{x['to'] - x['from']} seconds" if x["to"] - x["from"] < 100 else f"{round((x['to'] - x['from']) / 60)} minutes"}
+        if x.get("parts"): e["together_with"] = x["parts"][:10]
+        if x.get("work"): e["planned_work"] = True
+        elif x["area"] in ("net", "vpn") and n.refresh_time(x["from"]): e["reason"] = "The router renews its connection at this time every day"
+        elif x["title"] == "The server was very hot": e["busy_with"] = why_hot([r for r in R if (r.get("temp") or 0) >= 85] or R, x["from"])
+        elif c := clue(x, f["faults"], cable, ends, R): e["what_the_logs_show"] = c
+        out.append(e)
+    return out
+CABLE = "While it has no signal, everything looks away from the server, also what worked. Only the server uses this cable: movies, the hub, the shared drive and looking up websites through the ad blocker stop. Phones, TVs and video calls on the Wi-Fi go past the server, so this doesn't explain trouble with those; say that. It would only if the Wi-Fi unit at the other end was off itself, which looks the same from here. Worth checking: both ends of that cable, its USB adapter and the Wi-Fi unit it is plugged into, unless somebody was moving it"
+ORIGIN = {"refresh": "the router's daily renewal", "work": "planned work on the server or the network", "home": "at home: the router, a Wi-Fi unit or the server's own cable", "line": "the line to the internet provider or the provider itself: its first station lost answers too", "far": "further on than the provider's first station, at the provider or beyond", "one": "only one of the two test addresses, so the internet itself was fine", "unknown": "not known: the router was fine, more wasn't noted down then"}
+def home_history(start="", end=""):
+    """How everything was in a period, next to what is usual: numbers, times and fixed words from home-diag's records"""
+    group(); now_ = time.time(); n = other(); lg = logs()
+    def at(s, other_):
+        if not s: return other_
+        try: return time.mktime(time.strptime(s, "%Y-%m-%d %H:%M"))
+        except (ValueError, OverflowError): raise No("That is no real date and time")
+    b = at(end, None); a = at(start, None)
+    if a is not None and a > now_: raise No("That time is still to come")
+    if a is None: a = (b or now_) - 86400
+    if b is None: b = now_
+    if b < a: raise No("The end is before the start")
+    if b - a < 600: a -= 450; b += 450   # a moment: a little before and after
+    b = min(b, now_)
+    if b < now_ - 7 * 86400: raise No("The records go back 7 days")
+    a = max(a, now_ - 7 * 86400); hours = min(168, int((now_ - a) // 3600) + 1)
+    who = {"router": "@@ROUTER_NAME@@", "internet": "Internet"}; units = []
+    try: c = json.load(open(lg.MAP)); units = [d["id"] for d in c["decos"]]; who.update({d["id"]: d["name"] for d in c["decos"] + [c[k] for k in ("camera", "printer") if c.get(k)]})
+    except (OSError, ValueError, KeyError, TypeError): pass
+    med = lambda v: sorted(v)[len(v) // 2] if v else None; pct = lambda v: round(sum(v) / len(v), 1) if v else None
+    def quality(r):
+        """{thing: (lost %, average ms, worst ms)}: of a whole minute, or of 2 seconds when that is missing"""
+        o = {k: tuple([*v, None, None][:3]) if v else (100, None, None) for k, v in (r.get("ping") or {}).items()}
+        o.update({k: (min(100, round(100 * v[0] / 30)), v[1], v[2]) for k, v in (r.get("steady") or {}).items()}); return o
+    poor = lambda q: q[0] >= 5 or (q[2] or 0) >= 100 or (q[1] or 0) >= 50
+    use, base, brk, W, bad = {}, {}, {}, [], []; seen = [0, 0]   # minutes in the period and in all
+    base_bad = 0; temp0 = []; cpu0 = []; look0 = []; work = 0
+    for r in n.recorded(7):
+        t = r["t"]; q = quality(r); inside = a <= t <= b + 60; seen[1] += 1; seen[0] += inside; h = r.get("heat") or {}; work += inside and bool(r.get("work"))
+        for k, v in q.items():
+            for d in (base, use) if inside else (base,):
+                x = d.setdefault(k, [[], [], [None, 0]]); x[0].append(v[0])
+                if v[1] is not None: x[1].append(v[1])
+                if (v[2] or 0) > (x[2][0] or 0): x[2] = [v[2], t]
+        for name, l in (r.get("brk") or {}).items():
+            for s, e in l: brk[name, s] = max(e, brk.get((name, s), 0))
+        if r.get("temp") is not None: temp0.append(r["temp"])
+        if h.get("cpu") is not None: cpu0.append(h["cpu"])
+        if (r.get("lookups") or r.get("dns") or {}).get("adguard") is not None: v = r["lookups"]["adguard"][1] if r.get("lookups") else r["dns"]["adguard"]; v is not None and look0.append(v)
+        if "internet" in q and not r.get("safe") and (poor(q["internet"]) or "Internet not answering" in (r.get("brk") or {})):
+            base_bad += 1
+            if inside:
+                al = r.get("also") or {}; gone = lambda k: k in q and q[k][0] >= 5 or bool(al.get(k))
+                bad.append((t, "refresh" if n.refresh_time(t) else "work" if r.get("work") else "home" if q.get("router", (0,))[0] >= 5 or "@@ROUTER_NAME@@ not answering" in (r.get("brk") or {}) else "unknown" if "net2" not in q else "line" if gone("line") and gone("net2") else "far" if gone("net2") or poor(q["net2"]) else "one"))
+        if inside: W.append(slim(r))
+    if not W: raise No("Nothing is on record for that time. Records are kept for 7 days, and none are made while the server is off")
+    def ping_of(k):
+        v, u = use.get(k), base.get(k)
+        return v and {"delay_ms": {"typical": med(v[1]), "usual": med(u[1]), "worst": v[2][0], "worst_at": v[2][1] and ago(v[2][1])}, "lost_percent": pct(v[0]), "usual_lost_percent": pct(u[0])}
+    share, usual = len(bad) / max(1, seen[0]), base_bad / max(1, seen[1]); came = {}
+    for _, k in bad: came[ORIGIN[k]] = came.get(ORIGIN[k], 0) + 1
+    out = {"from": ago(a), "to": ago(b), "minutes_on_record": seen[0], **({"minutes_not_on_record": m} if (m := round((b - a) / 60) - seen[0]) > 5 else {}), **({"minutes_of_planned_work": work} if work else {})}
+    out["internet"] = {**(ping_of("internet") or {}), "poor_minutes": len(bad), "poor_minutes_per_day_usually": round(usual * 1440, 1), "compared_with_the_week": "no poor minutes" if not bad else "worse than usual" if share > 2 * usual and len(bad) > 1 else "better than usual" if share < usual / 2 else "about as usual", **({"poor_minutes_came_from": came, "poor_at": [ago(t) for t, _ in bad[-8:]]} if bad else {})}
+    lk = [(r["t"], r["lookups"]) for r in W if r.get("lookups")]; ok = lambda k: sum(x[k][0] for _, x in lk); slow = max(((x["adguard"][1], t) for t, x in lk if x["adguard"][1] is not None), default=None)
+    out["website_lookups"] = {"asked": sum(x["asked"] for _, x in lk), "failed_through_the_ad_blocker": ok("adguard"), "failed_without_it": ok("direct"), "slowest_ms": slow and slow[0], "slowest_at": slow and ago(slow[1]), "slowest_in_a_usual_minute_ms": med(look0),
+        "meaning": "all worked" if not ok("adguard") else "the ad blocker was the problem: without it the names were found" if ok("adguard") > 2 * ok("direct") + 1 else "names weren't found without the ad blocker either, so it was the connection and not the ad blocker"} if lk else "not noted down for that time"
+    ids = {v + " not answering": k for k, v in who.items()}; B = [(ids[nm], s, e) for (nm, s), e in brk.items() if nm in ids and s <= b and e >= a]; things = []
+    for k in [*units, "router", "camera", "printer"]:
+        if k not in use: continue
+        own, shared = [], 0
+        for i, s, e in B:
+            if i != k: continue
+            if len({j for j, x, y in B if j not in ("internet", "printer") and x <= e + 5 and y >= s - 5}) >= 3: shared += 1
+            else: own.append((s, e))
+        things.append({"name": who.get(k, k), "kind": "Wi-Fi unit" if k in units else k, "dropouts_of_its_own": len(own), **({"seconds_away": round(sum(e - s for s, e in own)), "longest_seconds": round(max(e - s for s, e in own)), "last": ago(max(s for s, _ in own))} if own else {}), "away_together_with_most_others": shared, "lost_percent": pct(use[k][0]), "delay_ms": med(use[k][1])})
+    out["wifi_units_and_devices"] = sorted(things, key=lambda x: (-x["dropouts_of_its_own"], -x.get("seconds_away", 0))) or "not known"
+    T = lambda r: max(r.get("temp") or 0, (r.get("heat") or {}).get("max") or 0); pick = []
+    for r in sorted(W, key=T, reverse=True):
+        if len(pick) < 3 and T(r) and all(abs(r["t"] - p["t"]) > 1800 for p in pick): pick.append(r)
+    cpu = max((r for r in W if (r.get("heat") or {}).get("cpu") is not None), key=lambda r: r["heat"]["cpu"], default=None); U = [(r["t"], r["use"]) for r in W if r.get("use")]
+    def top(f): x = max(((f(u), t) for t, u in U if f(u) is not None), default=None); return x and {"highest": x[0], "at": ago(x[1])}
+    srv = {"temperature": {"usual": med(temp0), "hottest": [{"temperature": T(r), "at": ago((r.get("heat") or {}).get("at") if T(r) > (r.get("temp") or 0) else r["t"]), "busy_with": why_hot(W, r["t"])} for r in pick]}, "processor_percent": {"usual": med(cpu0), "highest": cpu["heat"]["cpu"], "at": ago(cpu["t"]), "busy_with": why_hot(W, cpu["t"])} if cpu else "not noted down for that time"}
+    if U:
+        srv["memory_free_mb_lowest"] = min((u["free_mb"] for _, u in U if u.get("free_mb") is not None), default=None); srv["waiting_for_drives_percent"] = top(lambda u: u.get("wait"))
+        for d in ("media", "system"): srv[d + "_drive"] = {"busy_percent": top(lambda u: (u.get("drives") or {}).get(d, (0, 0, None))[2]), "read_mb_per_second": top(lambda u: (u.get("drives") or {}).get(d, (None,))[0]), "write_mb_per_second": top(lambda u: (u.get("drives") or {}).get(d, (0, None))[1])}
+        srv["network_mbit_per_second"] = {"into_the_server": top(lambda u: (u.get("net") or (None,))[0]), "out_of_the_server": top(lambda u: (u.get("net") or (0, None))[1])}
+    late = {}
+    for r in W:
+        for x in r.get("slow") or (): late[lg.NAME.get(x, "One of the hub's programs")] = late.get(lg.NAME.get(x, "One of the hub's programs"), 0) + 1
+    if late: srv["slow_hub_programs_in_minutes"] = late
+    out["server"] = srv; ev = events(lg.faults(hours), W, hours, a, b); out["faults_newest_first"] = ev[:25] or "none"
+    if len(ev) > 25: out["older_faults_left_out"] = len(ev) - 25
+    if any("own network cable had no" in e.get("what_the_logs_show", "") for e in ev): out["about_the_cable"] = CABLE
+    out["note"] = "Everything is measured from the server, which hangs on a cable. A weak Wi-Fi signal of one phone, TV or room can't be seen here: if all looks fine, say so, and that it may be that device or its Wi-Fi. A minute is poor when 5% or more was lost, an answer took 100 ms or longer, or nothing came back for over 7 seconds. usual is the middle of the last 7 days. Up to 70 degrees is usual, 70 to 84 normal under load, from 85 very hot. A media drive or processor near 100% can make movies stutter. Look at what happened at the same moment, name the likeliest cause only when these facts show one, and otherwise say that the cause isn't known. Who did something, and which film, file or website it was, isn't known to you"
+    return out
+def past_events(hours=24):
+    """What went wrong lately: only fixed words, times and numbers. No line of a log, no address, no name of a person or a website"""
+    group(); since = time.time() - hours * 3600; f = logs().faults(hours); R = [slim(r) for r in other().recorded(-(-hours // 24))]; out = events(f, R, hours); left = max(0, len(out) - 40); out = out[:40]
+    bad = journal(hours, r"Failed with result", "_PID=1"); failed = {}
+    for l in bad or []:
+        u = re.match(r"([a-zA-Z][\w-]{1,40})\.service: Failed with result", l, re.A)
+        if u and not re.match(r"run-|user-|session-", u[1]): failed[u[1]] = failed.get(u[1], 0) + 1
+    wrong = [journal(hours, w, "-u", u) for w, u in (("^Wrong password from", "home-system"), ("^(Failed password|Invalid user)", "ssh"))]
+    hot = max(((max(r["temp"], (r.get("heat") or {}).get("max") or 0), r["t"]) for r in R if r["t"] >= since and r.get("temp") is not None), default=None)
+    b, u = load(SITE + "/backup.json") or {}, load(SITE + "/updates.json") or {}
+    return {"since": ago(since), "faults_newest_first": out or "none", **({"older_faults_left_out": left} if left else {}), **({"not_watched_for_minutes": round(sum(b_ - a for a, b_ in f["gaps"]) / 60)} if f.get("gaps") else {}),
+            "services_that_failed": "unknown" if bad is None else failed or "none", "wrong_passwords": "unknown" if None in wrong else sum(map(len, wrong)), "hottest_processor_c": hot and {"temperature": hot[0], "at": ago(hot[1]), "busy_with": why_hot(R, hot[1])},
+            **({"about_the_cable": CABLE} if any("own network cable had no" in e.get("what_the_logs_show", "") for e in out) else {}),
+            "backups": [[ago(t), "worked" if ok else "failed"] for t, ok, _ in b.get("log", []) if t >= since] or "none in this time", **({"app_updates": {"at": ago(u["time"]), "failed": u.get("failed") or "none"}} if u.get("time", 0) >= since else {}),
+            "note": "These are all the facts you have. reason, busy_with and what_the_logs_show are what is known about the cause: pass that on in plain words, with what is worth checking. Without them say that the cause isn't known; never guess one. Name the few that matter, longest first, and say when all is well again. Who entered a wrong password isn't known to you"}
+KINDS = {"movies": ("mp4", "mkv", "avi", "m4v", "webm"), "shows": None, "music": ("mp3", "m4a"), "games": ("gba", "gb", "gbc", "nds", "zip")}
+def media(kind, search=""):
+    end = KINDS[kind]; l = sorted({x.name if end is None else x.name.rsplit(".", 1)[0] for x in os.scandir(f"{DATA}/{kind}") if x.name[0] != "." and (x.is_dir(follow_symlinks=False) if end is None else x.name.lower().endswith(end) or kind == "movies" and x.is_dir(follow_symlinks=False))}, key=str.lower)
+    if search:
+        w = re.findall(r"\w+", search.lower()); hit = [x for x in l if all(y in x.lower() for y in w)]
+        if not hit: low = {x.lower(): x for x in l}; return {"found": [], "similar": [low[x] for x in difflib.get_close_matches(search.lower(), low, 5, .5)], "in_all": len(l)}
+        l2 = hit
+    else: l2 = l
+    return {"found": l2[:80], "matching": len(l2), "in_all": len(l)}
+
+# ---- the family board ----
+def board_get():
+    code, a = ask(BOARD, "GET", "/board")
+    if code != 200: raise No("The family board doesn't answer right now")
+    return a["items"]
+def board_put(what, d):
+    code, a = ask(BOARD, "POST", "/board/" + what, d)
+    if code != 200: raise No(a.get("error") or "The board didn't accept it")
+def short(b):   # b["more"] holds details and gift ideas: it stays on the board
+    return {k: v for k, v in {"id": b["id"], "type": b["type"], "text": b["text"], "for": b.get("who"), "next": b.get("next"), "time": b.get("time"), "repeats": b.get("repeat"), "done": "done" in b or None, "list": [{"thing": x["t"], "ticked": x["d"]} for x in b["list"]] if b.get("list") else None, "has_list": b.get("todo")}.items() if v is not None}
+def board(): return {"today": dt.date.today().strftime("%A %F"), "items": [short(b) for b in board_get() if not b.get("past")], "note": "Details of items, such as gift ideas, are never shown to you. If asked for them, say that they are only on the board itself"}
+def remind(text, date, time="", repeat="", who=""):
+    if dt.date.fromisoformat(date) < dt.date.today(): raise No("That date is in the past")
+    if time and date == dt.date.today().isoformat() and time <= dt.datetime.now().strftime("%H:%M"): raise No("That time has passed today")
+    board_put("add", {"type": "reminder", "text": text, "date": date, **({"time": time} if time else {}), **({"repeat": repeat} if repeat else {}), **({"who": who} if who else {})}); note("added a reminder"); return {"saved": True, "reminder": text, "date": dt.date.fromisoformat(date).strftime("%A %-d %B %Y"), "time": time or "in the 08:00 summary"}
+undos = {}   # chat: (the board's key to undo the last change, until when, what it was)
+def change(what, d, say):
+    """A change of the board that "undo that" can take back for an hour"""
+    code, a = ask(BOARD, "POST", "/board/" + what, d)
+    if code != 200: raise No(a.get("error") or "The board didn't accept it")
+    undos[now.get("chat", "")] = (a.get("undo"), time.time() + 3600, say)
+def day_of(b): return dt.date.fromisoformat(b["date"]).strftime("%A %-d %B %Y") + (" at " + b["time"] if b.get("time") else "")
+def reminder(id, text):
+    """The reminder that is meant. Number and words have to fit together, so a mix-up changes nothing"""
+    l = [b for b in board_get() if b["type"] == "reminder" and not b.get("past") and "done" not in b]; b = next((b for b in l if b["id"] == id and b["text"].casefold() == text.strip().casefold()), None)
+    if not b: raise No("There is no open reminder with that id and text. Look at read_board again. Only reminders can be changed here, not birthdays or notes")
+    return b
+def remind_change(id, text, date="", time="", new_text="", repeat="", who=""):
+    if not (date or time or new_text or repeat or who): raise No("What should change?")
+    b = reminder(id, text); n = {k: b[k] for k in ("type", "text", "more", "who", "date", "time", "repeat") if k in b}; today = dt.date.today().isoformat()   # "more" stays as it is and is never shown to Codex
+    if date: n["date"] = dt.date.fromisoformat(date).isoformat()
+    elif time and n["date"] < today: n["date"] = today
+    if time: n["time"] = time
+    if new_text: n["text"] = new_text
+    if who: n["who"] = who
+    if repeat == "never": n.pop("repeat", None)
+    elif repeat: n["repeat"] = repeat
+    if (date or time) and (n["date"] < today or n["date"] == today and n.get("time") and n["time"] <= dt.datetime.now().strftime("%H:%M")): raise No("That time has passed")
+    change("edit", {**n, "id": b["id"], "rev": b.get("rev", 0)}, "the change of " + b["text"]); note("changed a reminder")
+    return {"changed": True, "reminder": n["text"], "before": day_of(b), "now": day_of(n), "repeats": n.get("repeat") or "no", **({"note": "It repeats: all the later ones move along. Say so"} if n.get("repeat") and (date or time) else {}), "undo": "possible for an hour"}
+def remind_cancel(id, text, only_next=False):
+    b = reminder(id, text)
+    if only_next:
+        if not b.get("repeat"): raise No("It doesn't repeat, so there is no next one to keep")
+        change("done", {"id": b["id"], "rev": b.get("rev", 0), "on": True}, "skipping " + b["text"]); note("skipped a reminder once"); return {"skipped_once": b["text"], "was": day_of(b), "goes_on_every": b["repeat"], "undo": "possible for an hour"}
+    change("delete", {"id": b["id"], "rev": b.get("rev", 0)}, "cancelling " + b["text"]); note("cancelled a reminder"); return {"cancelled": b["text"], "was": day_of(b), **({"note": "It repeated: the later ones are gone too. Say so"} if b.get("repeat") else {}), "undo": "possible for an hour"}
+def undo():
+    u = undos.pop(now.get("chat", ""), None)
+    if not u or not u[0] or time.time() > u[1]: raise No("There is nothing to undo in this chat. Only the last change or cancelling of a reminder, for an hour")
+    board_put("undo", {"undo": u[0]}); note("took back a change of a reminder"); return {"undone": u[2]}
+def weather(city=""):
+    """From home-extras, which asks Open-Meteo, as the widgets do. Only the name of a city goes there, if one is asked for"""
+    where = more = None; url = "/forecast"
+    if city:
+        code, a = ask(BOARD, "GET", "/city?" + urllib.parse.urlencode({"q": city}), wait=25)
+        if code != 200: raise No(a.get("error") or "The weather service doesn't answer")
+        l = a.get("cities") or []
+        if not l: raise No("No place with that name")
+        where = f"{l[0]['name']}, {l[0]['area']}"; more = [f"{x['name']}, {x['area']}" for x in l[1:4]]; url += f"?lat={l[0]['lat']}&lon={l[0]['lon']}"
+    code, a = ask(BOARD, "GET", url, wait=40); w = a.get("now")
+    if code != 200 or not w: raise No("The weather can't be read right now" if city or a.get("place") else "No city is set on the home page yet")
+    air = w.get("aqi"); r = w.get("rain_days") or []
+    return {"place": where or a["place"], **({"other_places_with_that_name": more} if more else {}), "now_c": w["temp"], "sky": w["sky"], "air_quality_us_index": None if air is None else [air, next(n for m, n in other().AIRS if air <= m)],
+            "days": [{"day": dt.date.fromisoformat(d).strftime("%A %F"), "max_c": hi, "min_c": lo, "rain_chance_percent": r[i] if i < len(r) else None} for i, (d, hi, lo) in enumerate(w.get("days") or [])],
+            "next_24_hours": [{"at": t.replace("T", " "), "c": c, "rain_chance_percent": p} for t, c, p in w.get("rain_hours") or []], "note": "A forecast, not a certainty. Hours are the local time of that place. Answer only what was asked, for instance one line about the umbrella and when rain is likely"}
+def key(name): return sorted({w.rstrip("s") for w in re.findall(r"\w+", name.lower()) if w not in ("the", "my", "our", "a", "list", "lists")})   # "Shopping", "the shopping list": the same list
+def find(name, notes=False):
+    """The one open list with this name, or nearly this name. notes: also a plain note, which has nothing to tick yet"""
+    l = [b for b in board_get() if b["type"] == "note" and (b.get("todo") or notes) and "done" not in b]; N = other()
+    b = [x for x in l if x["text"].lower() == name.lower()] or (N.wish_lists(l)[:1] if N.is_wishes(name) else []) or [x for x in l if key(name) and key(x["text"]) == key(name)]; b = [x for x in b if x.get("todo")] or b
+    if len(b) != 1: raise No("More than one list has that name" if b else "There is no list with that name. Lists: " + (", ".join(x["text"] for x in l if x.get("todo")) or "none"))
+    return b[0]
+def list_add(name, things, new_list=False):
+    things = [t.strip() for t in things if t.strip()]; name = " ".join(name.split())
+    if not things or not name: raise No("Nothing to add")
+    try: b = find(name, True)
+    except No as e:
+        if str(e).startswith("More"): raise
+        if not new_list and not str(e).endswith("Lists: none"): raise No(f"{e}. Use one of these if it is meant for the same things. Otherwise ask again with new_list true") from None
+        board_put("add", {"type": "note", "text": name, "todo": True, "list": [{"t": t, "d": False} for t in things]}); note("made a list"); return {"new_list": name, "added": things}
+    have = {x["t"].lower() for x in b.get("list") or [] if not x["d"]}; new = [t for t in things if t.lower() not in have]
+    if new: board_put("edit", {**{k: b[k] for k in ("id", "type", "text", "more", "who", "pin") if k in b}, "todo": True, "rev": b.get("rev", 0), "list": (b.get("list") or []) + [{"t": t, "d": False} for t in new]}); note("added to a list")
+    return {"list": b["text"], "added": new, "already_there": [t for t in things if t not in new]}
+def list_tick(name, thing, ticked=True):
+    b = find(name); hit = [(n, x) for n, x in enumerate(b.get("list", [])) if x["t"].lower() == thing.lower() and x["d"] != ticked]
+    if not hit: raise No("That isn't on the list, or it's already so")
+    board_put("tick", {"id": b["id"], "n": hit[0][0], "t": hit[0][1]["t"], "on": ticked}); note("ticked something on a list"); return {"ok": True}
+
+def movie_wish(title):
+    N = other(); title = " ".join(title.split())
+    if not title: raise No("Which movie or show?")
+    for k in ("movies", "shows"):
+        have = next((x for x in media(k)["found"] if N.same_film(title, x)), None) or next((x for x in media(k, " ".join(re.findall(r"\w+", title)[:3])).get("found", []) if N.same_film(title, x)), None)
+        if have: return {"added": False, "already_on_the_server": have}
+    l = N.wish_lists(board_get())
+    if any(N.same_film(title, x["t"]) for b in l for x in b.get("list") or [] if not x["d"]): return {"added": False, "already_wished": True}
+    a = list_add(l[0]["text"] if l else N.WISHES, [title], True); return {"added": bool(a.get("added")), "list": l[0]["text"] if l else N.WISHES, "note": "Someone still has to put it on the server. The group is told when it is there"}
+
+# ---- where things are. What is told in a private chat is only found again in that chat ----
+def mine(): return now.get("chat", "") if now.get("private") else ""
+def seen_by(x): return x["chat"] in ("", mine())
+def remember(thing, place):
+    thing, place = " ".join(thing.split()), " ".join(place.split())
+    if not thing or not place: raise No("What is it, and where?")
+    if re.search(r"(?i)\b(pass ?word|passcode|pin|otp|cvv|secret|login)\b", thing + " " + place): raise No("Passwords and codes don't belong here")
+    l = load(STATE + "/things.json") or []; old = next((x for x in l if x["thing"].lower() == thing.lower() and x["chat"] == mine()), None); l = [x for x in l if x is not old]
+    if len(l) >= 300: raise No("300 things are remembered already. Forget one first")
+    write("things.json", l + [{"thing": thing, "place": place, "by": now["name"], "t": int(time.time()), "chat": mine()}]); note("noted where something is"); return {"remembered": thing, "place": place, "before": old and old["place"], "who_can_ask": "only this private chat" if mine() else "everyone in the group"}
+def where(search=""):
+    l = [x for x in load(STATE + "/things.json") or [] if seen_by(x)]; w = [y for y in re.findall(r"\w+", search.lower()) if y not in ("the", "a", "an", "my", "our")]
+    hit = [x for x in l if all(y in (x["thing"] + " " + x["place"]).lower() for y in w)] if w else l
+    if not hit: hit = [x for x in l if any(len(y) > 2 and y in x["thing"].lower() for y in w)]
+    return {"found": [{"thing": x["thing"], "place": x["place"], "told_by": x["by"], "on": ago(x["t"])} for x in hit[-40:]]} if hit else {"found": [], "known_things": [x["thing"] for x in l][-60:]}
+def forget(thing):
+    l = load(STATE + "/things.json") or []; x = next((x for x in l if x["thing"].lower() == thing.lower() and x["chat"] == mine()), None)
+    if not x: raise No("Nothing with exactly that name is remembered in this chat")
+    write("things.json", [y for y in l if y is not x]); note("forgot where something is"); return {"forgotten": x["thing"]}
+# ---- polls, movie night, game night: home-notify sends them and counts ----
+def group():
+    if now.get("private"): raise No("That is for the family group. Ask there")
+def poll(question, options, minutes=60):
+    group(); o = list(dict.fromkeys(" ".join(x.split()) for x in options)); question = " ".join(question.split())
+    if not question or len(o) < 2 or not all(o): raise No("A poll needs a question and at least two different answers")
+    job("poll", question=question, options=o, minutes=minutes); return {"done": True, "note": "The poll appears in the group instead of your answer"}
+def movie_night(titles=(), minutes=30):
+    group(); N = other(); l = media("movies")["found"]; pick = []; old = load(STATE + "/picks.json") or {}
+    for t in titles:
+        x = next((x for x in l if N.same_film(t, x)), None)
+        if not x: raise No(f"This isn't on the server: {t}")
+        if x not in pick: pick.append(x)
+    if not pick or len(pick) < 2:
+        rest = [x for x in l if x not in pick]; random.shuffle(rest); rest.sort(key=lambda x: old.get(x, 0) > time.time() - 30 * 86400 and old[x]); pick += rest[:3 - len(pick)]
+    if len(pick) < 2: raise No("There aren't enough movies on the server")
+    write("picks.json", {**{k: t for k, t in old.items() if t > time.time() - 90 * 86400}, **{x: int(time.time()) for x in pick}}); job("movie", question="Which movie tonight?", options=[(x if " " in x else re.sub(r"[._]+", " ", x))[:90] for x in pick], minutes=minutes); return {"done": True, "movies": pick, "note": "The vote appears in the group instead of your answer"}
+def game_night(game, date, time_):
+    group(); at = dt.datetime.fromisoformat(f"{date}T{time_}"); game = " ".join(game.split())
+    if not game: raise No("Which game?")
+    if not dt.datetime.now() < at < dt.datetime.now() + dt.timedelta(days=30): raise No("Choose a time from now on, within a month")
+    job("game", game=game, at=int(at.timestamp())); return {"done": True, "note": "The invitation appears in the group instead of your answer"}
+def change_game(game="", date="", time_="", later=0, cancel=False):
+    """home-notify knows the open game nights and works out the new time"""
+    group()
+    if sum((bool(time_), bool(later), cancel)) != 1 or date and not time_: raise No("Give a new time, or how many minutes later, or cancel")
+    if date: dt.date.fromisoformat(date)
+    job("change", game=" ".join(game.split()), date=date, time=time_, later=later, cancel=cancel); return {"done": True, "note": "The group is told instead of your answer"}
+def add_win(game, name, n=1):
+    with lock:
+        s = load(STATE + "/scores.json") or {}; g = s.setdefault(game.lower(), {"name": game, "wins": {}, "months": {}}); m = g["months"].setdefault(dt.date.today().strftime("%Y-%m"), {}); name = next((x for x in g["wins"] if x.lower() == name.lower()), name)
+        for w in (g["wins"], m):
+            w[name] = max(0, w.get(name, 0) + n)
+            if not w[name]: del w[name]
+        write("scores.json", s); return g
+def won(game, winner, wins=1): group(); add_win(" ".join(game.split()), " ".join(winner.split()), wins); note("noted a win"); return scores(game)
+def scores(game=""):
+    s = load(STATE + "/scores.json") or {}; month = dt.date.today().strftime("%Y-%m"); best = lambda w: dict(sorted(w.items(), key=lambda x: -x[1]))
+    return {"games": [{"game": g["name"], "wins_in_all": best(g["wins"]), "wins_this_month": best(g["months"].get(month, {})), "earlier_months": {k: best(v) for k, v in sorted(g["months"].items())[-7:] if k != month}} for k, g in s.items() if not game or game.lower() in k or k in game.lower()] or "no wins noted yet"}
+def call_me(name):
+    name = " ".join(re.sub(r"[^\w .'-]", "", name).split())
+    if not re.search(r"\w", name): raise No("That name can't be used")
+    job("name", name=name); return {"done": True, "name": name}
+
+def name_assistant(name="", other_spellings=()):
+    own = load(STATE + "/owner.json")
+    if not own or not now.get("who") or now["who"] != own.get("id"): raise No("Only the server's owner can change your name")   # the number comes from Telegram, not from Codex
+    job("bot_name", name=name.strip(), also=list(other_spellings)); return {"done": True, "note": "Whether the name can be used is checked, and the result appears instead of your answer"}
+
+# ---- fixing: only offered here; it runs when the owner presses Yes ----
+def offer(action):
+    if not load(STATE + "/owner.json"): raise No("Nobody is set up to say Yes yet")
+    if now.get("offer") or now.get("job"): raise No("Only one thing can be offered in an answer")
+    now["offer"] = action; return {"offered": FIX[action], "done": False, "note": "A Yes button appears under your answer. Only the server's owner can press it. Don't say that it was done."}
+# ---- printing and scanning: only prepared here. home-notify shows a button, and anyone in the group may press it. Files never pass through here or Codex ----
+def job(kind, **k):
+    if now.get("offer") or now.get("job"): raise No("Only one thing can be offered in an answer")
+    now["job"] = {"kind": kind, **k}
+def print_file(copies=1, colour=False, both_sides=False):
+    if not now.get("file"): raise No("No file came with this question. They can send the file with the question under it, or reply to the file")
+    job("print", copies=copies, colour=colour, both=both_sides); return {"prepared": now["file"], "done": False, "note": "A Print button with the number of pages appears under your answer. Don't say that it was printed, and don't guess the number of pages."}
+def scan(colour=False, feeder=False): job("scan", colour=colour, feeder=feeder); return {"prepared": True, "done": False, "note": "A Scan button appears under your answer. " + ("The pages go in the feeder on top" if feeder else "The page goes on the glass, face down") + (". The scan is sent to this private chat." if now.get("private") else ". The scan is sent to this group, where everyone sees it.")}
+def yes(d):
+    """From home-notify, which got the presser's number from Telegram itself"""
+    own = load(STATE + "/owner.json") or {}
+    with lock:
+        w = waiting.get(d["id"])
+        if not w or time.time() > w["end"]: waiting.pop(d["id"], None); return {"say": "Too late, or already answered", "over": True}
+        if not own or d["who"] != own.get("id"): return {"say": "Only the server\u2019s owner can do this"}
+        del waiting[d["id"]]
+    if is_off(): return {"say": "The assistant is switched off", "text": "Not done: the assistant is switched off", "over": True}
+    if d.get("no"): note("said No to: " + FIX[w["do"]], d["name"]); return {"say": "All right", "text": "Not done: " + FIX[w["do"]], "over": True}
+    r = subprocess.run([*E("ASK_START", "systemctl start --no-block").split(), f"home-fix@{w['do']}.service"], capture_output=True, text=True, timeout=20); good = r.returncode == 0
+    note(("pressed Yes: " if good else "pressed Yes, but it failed: ") + FIX[w["do"]], d["name"]); return {"do": w["do"] if good else "", "say": "Started" if good else "That didn\u2019t work", "text": ("Started: " if good else "Couldn\u2019t start: ") + FIX[w["do"]], "over": True}
+
+YN = lambda what: {"type": "boolean", "description": what}
+S = lambda most, what, **k: {"type": "string", "maxLength": most, "description": what, **k}
+TOOLS = {   # name: (function, what it tells Codex, fields, needed fields)
+ "weather": (weather, "Weather and air quality now, the next 24 hours by the hour and 5 days, with the chance of rain", {"city": S(60, "empty for home")}, ()),
+ "past_events": (past_events, "List of everything that went wrong in the last hours: outages with start, length and known cause, restarts, services that failed, wrong passwords, highest temperature, backups and updates. Numbers around it are in home_history, the present is in server_health", {"hours": {"type": "integer", "minimum": 1, "maximum": 168, "description": "how far back; 24 if not said, 168 for a week"}}, ()),
+ "home_history": (home_history, "How everything was in any period of the last 7 days, next to what is usual: quality of the internet (delay, losses, and whether a problem was at home, on the provider's line or beyond), looking up websites and the ad blocker, dropouts of each Wi-Fi unit, the camera and the printer, the server's temperature, processor, memory, drives and network traffic with the kind of work that caused it, and all faults with what is known about their cause. The main source for anything that was slow, stuttered, dropped, failed, was hot or was different from usual, and for comparing", {"start": S(16, "YYYY-MM-DD HH:MM, home time; empty: 24 hours before the end. Same as end for one moment", pattern=r"^(\d{4}-\d{2}-\d{2} ([01]\d|2[0-3]):[0-5]\d)?$"), "end": S(16, "YYYY-MM-DD HH:MM, home time; empty: now", pattern=r"^(\d{4}-\d{2}-\d{2} ([01]\d|2[0-3]):[0-5]\d)?$")}, ()),
+ "server_health": (health, "The present state of everything: internet, Wi-Fi units, camera, printer, ad blocker, hub pages, movies, VPN; temperature and memory of the server, and how long it has been running", {}, ()),
+ "server_in_use": (in_use, "Whether and how much the server is being used right now: how many people are watching, how many devices have its pages open, use the shared drive or go through it to the internet. Shows load by people and whether a restart would disturb anyone. The devices on the Wi-Fi are in devices_online", {}, ()),
+ "storage_and_backups": (storage, "Space used and free on the drives, and the nightly backups: when, whether they worked, size", {}, ()),
+ "internet": (internet, "The internet connection now: whether it works, since when, the fibre line, and the latest and usual speed tests", {}, ()),
+ "devices_online": (devices, "The devices connected at home now, how many and on which Wi-Fi unit, and whether each unit works", {}, ()),
+ "find_media": (media, "Names of the movies, shows, songs or games on the server. Empty search: all of them", {"kind": {"type": "string", "enum": list(KINDS)}, "search": S(60, "words from the name")}, ("kind",)),
+ "internet_week": (week, "The internet of the last 7 days: usual and lowest speed, slow tests and breaks, ready to pass on, also to the internet provider", {}, ()),
+ "assistant_limits": (lambda: left(), "How much you, the assistant, can still be used: what is left of the ChatGPT plan, when it starts again, and today's questions", {}, ()),
+ "read_board": (board, "The family board: reminders, birthdays, notes and lists, and today's date", {}, ()),
+ "add_reminder": (remind, "Puts a reminder on the family board. The group gets a message at that time", {"text": S(70, "what"), "date": S(10, "YYYY-MM-DD", pattern=r"^\d{4}-\d{2}-\d{2}$"), "time": S(5, "HH:MM, or empty", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$"), "repeat": {"type": "string", "enum": ["", "day", "week", "month", "year"]}, "who": S(20, "for whom, or empty")}, ("text", "date")),
+ "add_to_list": (list_add, "Adds things to a list on the family board. Uses the list that is there already. Movies and shows to watch: use movie_wish instead", {"new_list": YN("make a new list, only when none of the lists there fits"), "name": S(70, "name of the list"), "things": {"type": "array", "maxItems": 15, "items": S(50, "one thing")}}, ("name", "things")),
+ "change_reminder": (remind_change, "Moves or changes a reminder on the family board: another date, time, text, person or repeat. Take id and text from read_board first. If several could be meant, ask which one", {"id": S(20, "id from read_board"), "text": S(70, "its present text, exactly as in read_board"), "date": S(10, "new date YYYY-MM-DD, or empty", pattern=r"^(\d{4}-\d{2}-\d{2})?$"), "time": S(5, "new time HH:MM, or empty", pattern=r"^(([01]\d|2[0-3]):[0-5]\d)?$"), "new_text": S(70, "or empty"), "repeat": {"type": "string", "enum": ["", "never", "day", "week", "month", "year"]}, "who": S(20, "for whom, or empty")}, ("id", "text")),
+ "cancel_reminder": (remind_cancel, "Takes a reminder off the family board, only when somebody clearly asks for that. Take id and text from read_board first. If several could be meant, ask which one", {"id": S(20, "id from read_board"), "text": S(70, "its text, exactly as in read_board"), "only_next": {"type": "boolean", "description": "for one that repeats: skip only the next time"}}, ("id", "text")),
+ "undo_reminder": (undo, "Takes back the last change_reminder or cancel_reminder of this chat", {}, ()),
+ "tick_on_list": (list_tick, "Ticks one thing off a list, or takes the tick away", {"name": S(70, "name of the list"), "thing": S(50, "the thing"), "ticked": {"type": "boolean"}}, ("name", "thing")),
+ "movie_wish": (movie_wish, "Puts a movie or show somebody wants to watch on the wish list, unless it is on the server already. Only the title, with the year if they said it", {"title": S(50, "title")}, ("title",)),
+ "remember_place": (remember, "Remembers where a thing is kept, or the new place when it moved. Never for passwords or codes", {"thing": S(60, "the thing"), "place": S(120, "where it is")}, ("thing", "place")),
+ "where_is": (where, "Where somebody said a thing is kept. Empty search: everything. Try other words when nothing is found", {"search": S(60, "words from the thing")}, ()),
+ "forget_place": (forget, "Forgets a thing's place, only when asked to forget it", {"thing": S(60, "its name as where_is gives it")}, ("thing",)),
+ "poll": (poll, "Starts a vote in the group. Only when somebody wants the family to vote", {"question": S(200, "the question"), "options": {"type": "array", "maxItems": 10, "items": S(90, "one answer")}, "minutes": {"type": "integer", "minimum": 1, "maximum": 1440}}, ("question", "options")),
+ "movie_night": (movie_night, "Starts a vote about which movie to watch. Without titles the server picks three it hasn't suggested lately. For a kind of movie: get all movies with find_media and an empty search, since names don't say the kind, and choose up to three that fit from what you know about them", {"titles": {"type": "array", "maxItems": 5, "items": S(100, "a movie on the server")}, "minutes": {"type": "integer", "minimum": 5, "maximum": 1440}}, ()),
+ "game_night": (game_night, "Invites the group to play a game together at a time: people join with a button, are reminded and note who won", {"game": S(40, "the game"), "date": S(10, "YYYY-MM-DD", pattern=r"^\d{4}-\d{2}-\d{2}$"), "time_": S(5, "HH:MM", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")}, ("game", "date", "time_")),
+ "change_game_night": (change_game, "Moves or calls off a game night that was planned already. Give one of: a new time (with a date if it is another day), how many minutes later (negative: earlier), or cancel. For postponing without saying how long: ask instead", {"game": S(40, "the game, only when they name it"), "date": S(10, "YYYY-MM-DD", pattern=r"^\d{4}-\d{2}-\d{2}$"), "time_": S(5, "HH:MM", pattern=r"^([01]\d|2[0-3]):[0-5]\d$"), "later": {"type": "integer", "minimum": -1440, "maximum": 10080, "description": "minutes"}, "cancel": YN("call it off")}, ()),
+ "note_win": (won, "Notes who won a game, when somebody tells a result", {"game": S(40, "the game"), "winner": S(30, "name"), "wins": {"type": "integer", "minimum": 1, "maximum": 20}}, ("game", "winner")),
+ "scoreboard": (scores, "Who won how often, in all and by month", {"game": S(40, "a game, or empty for all")}, ()),
+ "call_me": (call_me, "How the person asking wants to be called from now on", {"name": S(30, "the name")}, ("name",)),
+ "name_assistant": (name_assistant, "Gives you, the assistant, a new name. Only when the person asks for exactly that. Empty: you have no name of your own any more", {"name": S(15, "one word, or empty"), "other_spellings": {"type": "array", "maxItems": 4, "items": {"type": "string", "maxLength": 15}, "description": "Always fill this in with a new name: the same name in the other scripts this family writes in, if any"}}, ()),
+ "print_file": (print_file, "Prepares printing the file that came with the question. Black and white, one copy and one side unless they say otherwise", {"copies": {"type": "integer", "minimum": 1, "maximum": 10}, "colour": YN("in colour"), "both_sides": YN("on both sides of the paper")}, ()),
+ "scan_to_group": (scan, "Prepares scanning paper that lies on the printer; the scan comes into the group as a PDF", {"colour": YN("in colour"), "feeder": YN("several pages from the feeder on top instead of one from the glass")}, ()),
+ "offer_fix": (offer, "Offers the owner a Yes button for one repair: " + "; ".join(f"{k} = {v}" for k, v in FIX.items()) + ". Use only when the question itself is about that thing not working, or asks for this repair. Never add it to an answer about something else", {"action": {"type": "string", "enum": list(FIX)}}, ("action",)),
+}
+LOOK = ("server_health", "home_history", "server_in_use", "past_events", "weather", "storage_and_backups", "internet", "devices_online", "find_media", "internet_week", "assistant_limits")
+PARTS = {"look": LOOK, "board": LOOK + ("read_board", "add_reminder", "change_reminder", "cancel_reminder", "undo_reminder", "add_to_list", "tick_on_list", "movie_wish", "remember_place", "where_is", "forget_place", "poll", "movie_night", "game_night", "change_game_night", "note_win", "scoreboard", "call_me", "name_assistant"), "all": tuple(TOOLS)}   # chosen in home-ask.service; a word that isn't here: only looking
+#@if !PRINTER
+del TOOLS["print_file"], TOOLS["scan_to_group"]
+#@end
+TOOLS = {k: TOOLS[k] for k in PARTS.get(E("ASK_PARTS", "all"), LOOK) if k in TOOLS}
+def right(v, s):
+    """Whether one value fits its description in TOOLS"""
+    t = s["type"]
+    if t == "string": return isinstance(v, str) and len(v) <= s.get("maxLength", 99) and v.isprintable() and ("enum" not in s or v in s["enum"]) and ("pattern" not in s or re.search(s["pattern"], v, re.A) is not None)
+    if t == "boolean": return isinstance(v, bool)
+    if t == "integer": return type(v) is int and s["minimum"] <= v <= s["maximum"]
+    return isinstance(v, list) and len(v) <= s["maxItems"] and all(right(x, s["items"]) for x in v)
+def use(name, a):
+    with lock:
+        if not now or is_off(): raise No("Nobody asked anything")   # Codex may only act while a question is being answered
+        now["used"] += 1
+        if now["used"] > 12: raise No("Too many actions for one question")
+        if name not in TOOLS: raise No("There is no such action")
+        f, _, fields, need = TOOLS[name]
+        if not isinstance(a, dict) or set(a) - set(fields) or set(need) - set(a) or not all(right(v, fields[k]) for k, v in a.items()): raise No("These values don't fit")
+        try: return f(**a)
+        except (ValueError, KeyError, TypeError) as e: print("Action failed:", name, type(e).__name__, flush=True); raise No("That didn't work") from None
+        except OSError as e: print("Action failed:", name, type(e).__name__, flush=True); raise No("That part of the server doesn't answer right now") from None
+def listed(): return [{"name": k, "description": w, "inputSchema": {"type": "object", "properties": f, "required": list(n), "additionalProperties": False}} for k, (_, w, f, n) in TOOLS.items()]
+
+def is_off(): return os.path.exists(STATE + "/off")
+# ---- how much of the ChatGPT plan is used. home-readings shows usage.json and count.json on the home page, home-watch warns ----
+asking = threading.Lock(); tried = [None]
+def measure(least=600):
+    """Asks Codex for its limits, unless that was tried in the last `least` seconds. Never while a question is being answered: home-codex does one thing at a time"""
+    if is_off(): return
+    with asking:
+        if tried[0] is not None and time.monotonic() - tried[0] < least: return
+        tried[0] = time.monotonic()
+        try:
+            code, a = ask(CODEX, "POST", "/limits", {"x": 1}, 45)
+            if code == 200: write("usage.json", {"time": int(time.time()), "plan": a["plan"], "limits": a["limits"], "credits": a.get("credits", ""), "saved": a.get("saved", 0), "out": a["out"]})
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as e: print("Limits not read:", type(e).__name__, flush=True)
+def measuring():
+    while True:
+        time.sleep(60)
+        try:
+            if time.time() - (load(STATE + "/usage.json") or {}).get("time", 0) > 3600: measure()
+        except Exception as e: print("Limits:", type(e).__name__, flush=True)
+def today(): c = load(STATE + "/count.json") or {}; return c.get("n", 0) if c.get("day") == dt.date.today().isoformat() else 0
+USUAL = ("5 hours", "Weekly", "Monthly")   # always shown, also when the plan doesn't have one
+def span(l):
+    m = l.get("minutes"); w = "Spending limit" if l.get("cap") else "Limit" if not m else "Weekly" if m == 10080 else "Monthly" if 40000 <= m <= 45000 else f"{round(m / 1440)} days" if m >= 2880 else f"{round(m / 60)} hours"
+    return f"{l['name']}, {w.lower()}" if l.get("name") else w
+def when(t): d = dt.datetime.fromtimestamp(t); n = (d.date() - dt.date.today()).days; return ("today" if n == 0 else "tomorrow" if n == 1 else d.strftime("%-d %b")) + d.strftime(", %H:%M")
+def usage_lines():
+    """What is left, a line for each kind of limit. One that has started again since the last reading isn't known"""
+    u = load(STATE + "/usage.json") or {}; have = [(span(l), l) for l in u.get("limits") or []]
+    if not have: return u, []
+    def line(n, l): r = l.get("resets"); return f"{n}: " + ("started again, not read yet" if r and r <= time.time() else f"{100 - l['used']}% left" + (f", starts again {when(r)}" if r else ""))
+    out = [line(k, next(l for n, l in have if n == k)) if any(n == k for n, _ in have) else f"{k}: none on this plan" for k in USUAL] + [line(n, l) for n, l in have if n not in USUAL]
+    return u, out + ([f"Extra credits: {u['credits']}"] if u.get("credits") else []) + ([f"Saved resets: {u['saved']}"] if u.get("saved") else [])
+def usage(d):
+    """/usage in Telegram"""
+    if is_off(): return {"text": "The assistant is switched off. It can be turned on again on the hub: System, Settings, System."}
+    busy.locked() or measure(); u, l = usage_lines(); plan = str(u.get("plan") or "").capitalize()
+    return {"text": "\n\u2022 ".join(["\U0001F4CA How much the assistant can still do", *([f"ChatGPT plan: {plan}"] if plan else []), *(l or ["What is left of the ChatGPT plan isn\u2019t known right now"]), *(["The plan is used up for now"] if u.get("out") and l else []), f"Today: {today()} of {DAY} questions", *([f"Read {ago(u['time'])}"] if u and time.time() - u["time"] > 900 else [])])}
+def left(): u, l = usage_lines(); return {"chatgpt_plan": u.get("plan") or "unknown", "left_of_the_plan": l or "unknown", "used_up": bool(u.get("out")), "read": ago(u["time"]) if u else "never", "questions_today": f"{today()} of {DAY}, with this one"}
+def spoken(v):
+    """A voice message as the speech program wrote it down, once per language"""
+    return {k: v[k][:2000] for k in ("en", "hi", "gu") if isinstance(v.get(k), str) and v[k].strip()} if isinstance(v, dict) else {}
+def question(d):
+    """One question from the group: {text, about, name}. Returns {text, yes?}"""
+    OFF = {"text": "The assistant is switched off. It can be turned on again on the hub: System, Settings, System."}
+    if is_off(): talks.clear(); return OFF
+    if not busy.acquire(blocking=False): return {"text": "I\u2019m still on the last question. Try again in a moment."}
+    try:
+        day = dt.date.today().isoformat(); n = today()
+        if n >= DAY: return {"text": f"That was question {DAY} for today. I\u2019m back tomorrow. Alerts, reminders and /help still work."}
+        write("count.json", {"day": day, "n": n + 1, "most": DAY})
+        with lock: now.update(name=d["name"], who=d.get("who"), used=0, offer=None, job=None, file=str(d.get("file") or "")[:80], private=d.get("private") is True, printer=d.get("printer") if isinstance(d.get("printer"), dict) else None, chat=str(d.get("chat", "")))
+        chat = str(d.get("chat", "")); talk = [x for x in talks.get(chat, []) if x["until"] > time.monotonic()]
+        for k in [k for k, l in talks.items() if l[-1]["until"] < time.monotonic()]: del talks[k]
+        note("asked something")
+        try: code, a = ask(CODEX, "POST", "/ask", {"text": d["text"], "versions": (v := spoken(d.get("versions"))), "called": str(d.get("called") or "")[:15], "about": d.get("about", ""), "file": d.get("file", ""), "private": d.get("private") is True, "earlier": [{k: x[k] for k in ("name", "question", "answer")} for x in talk], "name": d["name"], "time": dt.datetime.now().strftime("%A %-d %B %Y, %H:%M")}, LONGEST + 10)
+        except (OSError, ValueError, http.client.HTTPException): code, a = 503, {}
+        threading.Thread(target=measure, args=(60 if code == 429 else 600,), daemon=True).start()
+        with lock: want = now.get("offer"); prepared = now.get("job")
+        if is_off(): talks.clear(); return OFF   # switched off meanwhile
+        t = str(a.get("text") or "").strip()
+        if code != 200 or not t: return {"text": {401: "I\u2019m signed out of ChatGPT. The person who looks after the server has to sign in again.", 429: "The ChatGPT plan\u2019s limit is used up for now. Try again later.", 504: "That took too long, so I stopped. Try a shorter question."}.get(code, "I can\u2019t answer right now. Try again later. Alerts, reminders and /help still work.")}
+        h = re.match(r"\W{0,4}Heard\W{1,4}(.+?)\s*(?:\n\s*|$)", t) if v else None; said = ""   # the first line says which words it went by
+        if h: said = h[1].strip(" *\"\u201c\u201d")[:500]; c = str(d.get("called") or ""); said = re.sub(rf"(?i)^{re.escape(c)}[\s,:!.]+(?=\S)", "", said) if c else said; t = t[h.end():].strip() or "I heard you, but have no answer. Ask again, please."
+        out = {"text": t[:3500], "ai": True, **({"heard": said} if said else {})}; end = time.monotonic() + TALK
+        if chat: talks[chat] = [{**x, "until": end} for x in talk][1 - KEEP:] + [{"name": d["name"], "question": (said or d["text"])[:500], "answer": t[:700], "until": end}]
+        if prepared: out["job"] = prepared; note("prepared to " + prepared["kind"])
+        if want:
+            with lock:
+                for k in [k for k, w in waiting.items() if time.time() > w["end"]]: del waiting[k]
+                i = secrets.token_hex(8); waiting[i] = {"do": want, "end": time.time() + LIFE}; out["yes"] = {"id": i, "what": FIX[want], "for": LIFE}
+        return out
+    finally:
+        with lock: now.clear()
+        busy.release()
+def owner(d):
+    """/owner CODE in the group"""
+    c = load(STATE + "/code.json") or {}
+    if not c or time.time() > c["end"] or c["tries"] >= 5: return {}
+    if not hmac.compare_digest(c["code"].encode(), d["code"].encode()): write("code.json", {**c, "tries": c["tries"] + 1}); return {"text": "That code isn\u2019t right."}
+    os.unlink(STATE + "/code.json"); write("owner.json", {"id": d["who"], "name": d["name"]}); note("may press the Yes buttons now", d["name"]); return {"text": f"{d['name']} can now press the Yes buttons."}
+
+class H(http.server.BaseHTTPRequestHandler):
+    def address_string(self): return "local"
+    def log_message(self, *a): pass
+    def do_POST(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if not 0 < n <= 40000: raise ValueError
+            d = json.loads(self.rfile.read(n)); code, a = self.server.answer(self.path, d)
+        except No as e: code, a = 400, {"error": str(e)}
+        except (ValueError, KeyError, TypeError): code, a = 400, {"error": "Bad request"}
+        except Exception as e: print("Failed:", self.path, type(e).__name__, flush=True); code, a = 500, {"error": "That didn't work"}
+        b = json.dumps(a, ensure_ascii=False).encode()
+        try: self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        except OSError: pass
+def door(p, d):
+    f = {"/question": question, "/yes": yes, "/owner": owner, "/usage": usage, "/win": lambda d: {"wins": add_win(str(d["game"])[:40], str(d["name"])[:30], 1 if d["n"] > 0 else -1)["wins"]}}.get(p); return (200, f(d)) if f else (404, {"error": "Not found"})
+def tools(p, d):
+    if p == "/list": return 200, {"tools": listed()}
+    if p == "/use": return 200, use(d["name"], d.get("arguments") or {})
+    return 404, {"error": "Not found"}
+class Srv(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
+def serve(name, f, group=None):
+    p = f"{RUN}/{name}"; os.path.exists(p) and os.unlink(p); s = Srv(p, H); s.answer = f; os.chmod(p, 0o660 if group else 0o600); threading.Thread(target=s.serve_forever, daemon=True).start(); return s
+def codex(do): subprocess.run([*E("ASK_CTL", "systemctl").split(), do, "home-codex"], timeout=30)   # off means that the program itself isn't running
+def main(a):
+    if a == ["run"]: os.umask(0o077); serve("door.sock", door); serve("tools.sock", tools, True); threading.Thread(target=measuring, daemon=True).start(); threading.Event().wait()   # the folder belongs to the group homecodex, which can enter it; door.sock is only for root
+    elif a == ["owner"]:
+        c = f"{secrets.randbelow(10**8):08d}"; write("code.json", {"code": c, "end": time.time() + 900, "tries": 0}); print(f"Send this in the family group within 15 minutes:\n  /owner {c}")
+    elif a == ["off"]: open(STATE + "/off", "w").close(); codex("stop"); print("The assistant is off. Alerts, reminders and /help keep working.")
+    elif a == ["on"]: os.path.exists(STATE + "/off") and os.unlink(STATE + "/off"); codex("start"); print("The assistant is on.")
+    elif a == ["log"]:
+        for t, who, what in load(STATE + "/log.json") or []: print(ago(t), who, "-", what)
+    else: sys.exit(__doc__)
+if __name__ == "__main__": main(sys.argv[1:])

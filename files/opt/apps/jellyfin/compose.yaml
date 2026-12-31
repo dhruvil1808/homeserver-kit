@@ -9,7 +9,8 @@ services:
     group_add: ["@@RENDER_GID@@"]
 #@end
     ports: ["0.0.0.0:8096:8096"]
-    environment: { TZ: @@TIMEZONE@@ }
+    # IPv6 off: over it most connections to TheMovieDB (descriptions, pictures) were cut off on the original server, over IPv4 none
+    environment: { TZ: @@TIMEZONE@@, DOTNET_SYSTEM_NET_DISABLEIPV6: "1" }
 #@if GPU
     devices: ["/dev/dri:/dev/dri"]
 #@end

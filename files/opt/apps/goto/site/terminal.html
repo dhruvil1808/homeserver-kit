@@ -1,34 +1,32 @@
-<!DOCTYPE html>
-<html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Terminal</title><link rel="icon" href="/icon2.png"><link rel="stylesheet" href="/hub.css">
-<style>
-.cmd{flex:none;display:flex;align-items:center;gap:1rem;padding:clamp(.8rem,2.4vh,1.6rem) clamp(1rem,2vw,1.8rem)}.cmd code{flex:1;min-width:0;font:600 clamp(1rem,min(3.4vw,4.2vh),2.3rem)/1.25 ui-monospace,HubMono,Menlo,monospace;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}.cmd code::before{content:"$ ";color:var(--good)}
-.ways{flex:1;min-height:0;display:grid;grid-template-columns:repeat(3,1fr);gap:.8rem}.way{min-width:0;min-height:0;overflow:hidden;padding:clamp(.75rem,3vh,2.2rem) clamp(1rem,1.8vw,2.2rem);display:flex;flex-direction:column}
-h2{margin:0 0 .5em;font-size:clamp(1.05rem,3.6vmin,2.4rem);line-height:1.15;font-weight:700}ol{margin:0;color:var(--ink2);font-size:clamp(.88rem,min(3vh,1.6vw),1.8rem);line-height:1.35;padding-left:1.3em;flex:1;display:flex;flex-direction:column;justify-content:space-evenly}li+li{margin-top:clamp(.15rem,1vh,.7rem)}li::marker{color:var(--ink3);font-weight:700}.way b{color:var(--ink);font-weight:650}.way a{color:var(--a)}
-.foot{flex:none;color:var(--ob2);font-size:clamp(.82rem,1.9vmin,1.1rem)}
-@media(max-width:52rem){.ways{grid-template-columns:1fr;grid-auto-rows:1fr}ol{font-size:clamp(.88rem,2.2vmin,1.3rem)}.cmd code{font-size:min(3.4vw,1.7rem);white-space:nowrap}.cmd code::before{content:none}.cmd{gap:.7rem}}
-@media(max-width:52rem) and (max-height:720px){h2{margin-bottom:.2em}.way{padding:.5rem .9rem}ol{font-size:.82rem;line-height:1.3}.page main,.ways{gap:.5rem}}@media(max-height:480px){.ways{grid-template-columns:repeat(3,1fr);grid-auto-rows:auto}.way{padding:.6rem .8rem}ol{font-size:.8rem;line-height:1.25}.cmd{padding:.4rem 1rem}h2{font-size:1rem;margin-bottom:.2em}.foot{display:none}}@media(max-width:22.5rem){.foot{display:none}.cmd{padding:.35rem .8rem}.cmd code{font-size:min(2.75vw,1rem)}h2{font-size:.95rem;margin-bottom:.1em}.way{padding:.4rem .8rem;border-radius:1.2rem}ol{font-size:.76rem;line-height:1.22}li+li{margin-top:.1rem}}
-</style></head><body class="page">
-<div id="bg"></div>
-<header class="topbar">
- <a class="pill" href="/home">Home</a>
- <h1 class="pagetitle">Terminal</h1><div class="statusline">Works at home and away</div>
-</header>
-<main>
- <div class="cmd card"><code id="c">ssh @@OWNER@@@@@TS_IP@@</code><button class="bt p" id="copy" type="button">Copy</button></div>
- <section class="ways">
-  <div class="way card"><h2>A computer</h2><ol><li>Install <b>Tailscale</b> and sign in with your account.</li><li>Open <b>Terminal</b> (on Windows, PowerShell).</li><li>Paste the command above and press Enter.</li></ol></div>
-  <div class="way card"><h2>A phone</h2><ol><li>Turn on <b>Tailscale</b>.</li><li>Get an SSH app, such as <b>Termius</b>.</li><li>Add host <b>@@TS_IP@@</b> with username <b>@@OWNER@@</b>. Leave the password empty.</li></ol></div>
-  <div class="way card"><h2>Just a browser</h2><ol><li>Open <span id="adm"><a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener">Tailscale’s machine list</a></span> and sign in.</li><li>Find <b>@@NAME@@</b> and open its <b>…</b> menu.</li><li>Choose <b>SSH to machine</b>, then enter <b>@@OWNER@@</b>.</li></ol></div>
- </section>
- <div class="foot">If it shows a link, open it and approve with your Tailscale account.</div>
-</main>
-<script src="/hub.js"></script><script>
-
-$('copy').onclick=async()=>{const t=$('c').textContent;let ok=false;
- try{await navigator.clipboard.writeText(t);ok=true}catch{const a=document.createElement('textarea');a.value=t;a.style.cssText='position:fixed;opacity:0';document.body.append(a);a.select();a.setSelectionRange(0,t.length);ok=document.execCommand('copy');a.remove()}
- $('copy').textContent=ok?'Copied':'Select it';setTimeout(()=>$('copy').textContent='Copy',1600)};
-// On the server's own screen there is no way back from an outside site, so show plain text there
-try{if(Object.keys(localStorage).some(k=>k.endsWith('_wall')))$('adm').textContent='login.tailscale.com'}catch{}
-</script></body></html>
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Terminal</title><meta name="apple-mobile-web-app-title" content="Terminal"><link rel="apple-touch-icon" href="/icon2.png"><link rel="icon" href="/icon2.png"><link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin><meta name="theme-color" content="#0f1010"><link rel="stylesheet" href="/hub.css"><style>
+/* which device on the left, its steps on the right; no boxes */
+.page main{--l:color-mix(in srgb,var(--ob) 17%,#0000);color:var(--ob);text-shadow:var(--ts);display:grid;grid-template-columns:19rem minmax(0,58rem);gap:0 4rem;align-content:start;padding-top:max(.4rem,calc((100dvh - 40rem)/2))}
+#dv{display:flex;flex-direction:column;gap:.2rem;padding-top:.2rem}#dv button{display:flex;align-items:center;gap:.9rem;min-height:4.200rem;padding:0 1rem;border-radius:1rem;text-align:left;font-weight:650;font-size:1.1rem;color:var(--ob)}#dv small{display:block;margin-top:.1rem;color:var(--ob2);font-weight:500;font-size:.86rem}#dv [aria-selected=true]{background:color-mix(in srgb,var(--ob) 16%,#0000)}@media(hover:hover){#dv button:not([aria-selected=true]):hover{background:color-mix(in srgb,var(--ob) 7%,#0000)}}
+#dv svg,.sp svg{flex:none;width:1.7rem;height:1.7rem;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#how{min-width:0}#how h2{margin:0 0 1.200rem;font-size:2.100rem;line-height:1.15;letter-spacing:-.025em;font-weight:700}
+.sp{display:flex;align-items:center;gap:.5rem 1.2rem;min-height:5rem;padding:.9rem 0;border-top:1px solid var(--l);color:inherit;text-decoration:none}.sp:last-child{border-bottom:1px solid var(--l)}.sp>div{flex:1;min-width:0}.sp b{display:block;font-size:1.1rem;font-weight:640;line-height:1.3}.sp span{display:block;margin-top:.15rem;color:var(--ob2);font-size:.95rem;line-height:1.35}.sp code{display:block;margin-top:.45rem;font:600 1.700rem/1.2 ui-monospace,HubMono,Menlo,monospace;letter-spacing:-.02em;white-space:nowrap;user-select:all;-webkit-user-select:all}.sp code::before{content:attr(data-p);color:var(--good)}
+.cp{flex:none;min-width:6rem;height:2.600rem;padding:0 1.2rem;border-radius:9rem;border:1px solid color-mix(in srgb,var(--ob) 26%,#0000);font-weight:620;color:var(--ob)}.cp.go{background:var(--gb);border-color:#0000;color:#fff;text-shadow:none}a.sp svg{width:1.2rem;height:1.2rem;stroke:var(--ob2);stroke-width:2.4}@media(hover:hover){a.sp:hover{background:linear-gradient(90deg,#0000,color-mix(in srgb,var(--ob) 7%,#0000) 12% 88%,#0000)}}
+@media(max-width:64rem){.page main{grid-template-columns:13rem minmax(0,1fr);gap:0 2rem}.sp code{font-size:min(1.700rem,2.500vw)}}
+@media(max-width:44rem){.page main{grid-template-columns:minmax(0,1fr);align-content:start;padding-top:.4rem}#dv{display:grid;grid-template-columns:repeat(3,1fr);margin-bottom:1.3rem;padding:0}#dv button{flex-direction:column;justify-content:center;gap:.3rem;min-height:4rem;padding:.5rem 0;font-size:.95rem}#dv small{display:none}#dv svg{width:1.5rem;height:1.5rem}#how h2{font-size:1.600rem;margin-bottom:.8rem}.sp{min-height:4.200rem;padding:.75rem 0}.sp.long{flex-wrap:wrap}.sp.long>div{flex:1 0 100%}.sp.long .cp{flex:1}.sp code{font-size:min(1.250rem,4.700vw)}}
+@media(max-width:44rem) and (max-height:42rem){#dv{margin-bottom:.8rem}#dv button{min-height:3.300rem}#how h2{font-size:1.350rem;margin-bottom:.5rem}.sp{min-height:3.400rem;padding:.5rem 0}.sp b{font-size:1rem}.sp span{font-size:.86rem;margin-top:.05rem}.cp{height:2.300rem}}
+@media(max-height:30rem){.page main{grid-template-columns:9.500rem minmax(0,1fr);gap:0 1.5rem;padding:0}#dv{display:flex;margin:0;padding:0}#dv button{flex-direction:row;justify-content:flex-start;min-height:2.900rem;padding:0 .8rem;font-size:1rem;gap:.7rem}#dv small,#how h2{display:none}#dv svg{width:1.35rem;height:1.35rem}.sp,.sp.long{min-height:3.300rem;padding:.35rem 0;flex-wrap:nowrap}.sp:first-of-type{border-top:0}.sp.long>div{flex:1}.sp.long .cp{flex:none}.sp b{font-size:.98rem}.sp span{font-size:.82rem;margin:0}.sp code{font-size:min(1.050rem,2.700vw);margin-top:.1rem}.cp{height:2.200rem;min-width:5rem}}
+@media(min-width:110rem) and (min-height:60rem){.page main{grid-template-columns:24rem minmax(0,72rem);gap:0 6rem;font-size:1.2em;padding-top:calc((100dvh - 56rem)/2)}#dv button{min-height:5.200rem;font-size:1.35rem}#dv small{font-size:1.05rem}#how h2{font-size:2.800rem}.sp{min-height:6.500rem}.sp b{font-size:1.4rem}.sp span{font-size:1.15rem}.sp code{font-size:2.400rem}.cp{height:3.100rem;font-size:1.15rem;min-width:7.5rem}}
+</style></head><body class="page"><div id="bg"></div>
+<header class="topbar"><a class="pill" href="/home">Home</a><h1 class="pagetitle">Terminal</h1></header>
+<main><div id="dv" role="tablist" aria-label="From which device"></div><section id="how" role="tabpanel" aria-live="polite"></section></main><div id="toast" role="status"></div>
+<script src="/hub.js"></script><script>(()=>{
+const HOST='@@TS_IP@@',NAME='@@OWNER@@',LIST='https://login.tailscale.com/admin/machines';
+/* on the server's own screen there is no way back from an outside site, so it shows plain text there */
+let wall=false;try{wall=Object.keys(localStorage).some(k=>k.endsWith('_wall'))}catch{}
+const svg=p=>`<svg viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`,step=(t,s)=>`<div class="sp"><div><b>${t}</b>${s?`<span>${s}</span>`:''}</div></div>`,copy=(t,v,p,go)=>`<div class="sp ${go?'long':''}"><div><b>${t}</b><code data-p="${p}">${v}</code></div><button type="button" class="cp ${go?'go':''}" data-v="${v}" aria-label="Copy ${v}">Copy</button></div>`;
+const ON=step('Turn on Tailscale','Not there yet? Install it and sign in. Then this works at home and away.'),IN=step('You\u2019re in','If it shows a link first, open it and approve with your Tailscale account.');
+const D={computer:['Computer','Mac, Windows or Linux','<rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 20h20"/>','From a computer',ON+step('Open Terminal','On Windows, PowerShell.')+copy('Paste this and press Enter',`ssh ${NAME}@${HOST}`,'$ ',1)+IN],
+ phone:['Phone','With an app','<rect x="7" y="2.500" width="10" height="19" rx="2.500"/><path d="M11 18.500h2"/>','From a phone',ON+step('Get an SSH app','Termius, for example. Add a new host in it.')+copy('Address',HOST,'')+copy('Username, no password',NAME,'')+IN],
+ browser:['Browser','Nothing to install','<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>','From a browser',(wall?step('Open Tailscale\u2019s machine list','login.tailscale.com, then sign in.'):`<a class="sp" href="${LIST}" target="_blank" rel="noopener"><div><b>Open Tailscale\u2019s machine list</b><span>Sign in with your account.</span></div>${svg('<path d="M9 5l7 7-7 7"/>')}</a>`)+step('Find @@NAME@@','Open its \u2026 menu and choose SSH to machine.')+copy('Enter this username',NAME,'')]};
+const K=Object.keys(D);let at=matchMedia('(pointer:coarse) and (max-width:64rem)').matches?'phone':'computer';
+function draw(){morph($('dv'),K.map(k=>`<button type="button" role="tab" id="t-${k}" aria-controls="how" data-k="${k}" aria-selected="${k===at}" tabindex="${k===at?0:-1}">${svg(D[k][2])}<span>${D[k][0]}<small>${D[k][1]}</small></span></button>`).join(''));$('how').setAttribute('aria-labelledby','t-'+at);$('how').innerHTML=`<h2>${D[at][3]}</h2>`+D[at][4]}
+$('dv').onclick=e=>{const b=e.target.closest('[data-k]');if(b&&b.dataset.k!==at){at=b.dataset.k;draw()}};
+$('dv').onkeydown=e=>{const s={ArrowDown:1,ArrowRight:1,ArrowUp:-1,ArrowLeft:-1}[e.key];if(!s)return;e.preventDefault();at=K[(K.indexOf(at)+s+3)%3];draw();$('t-'+at).focus()};
+$('how').onclick=async e=>{const b=e.target.closest('.cp');if(!b)return;const t=b.dataset.v;let ok=false;try{await navigator.clipboard.writeText(t);ok=true}catch{const a=document.createElement('textarea');a.value=t;a.style.cssText='position:fixed;opacity:0';document.body.append(a);a.select();a.setSelectionRange(0,t.length);ok=document.execCommand('copy');a.remove()}
+ b.textContent=ok?'Copied':'Select it';clearTimeout(b._t);b._t=setTimeout(()=>b.textContent='Copy',1600)};
+draw()})()</script></body></html>

@@ -3,6 +3,7 @@
 Listens on a private socket that only the goto (Caddy) container can reach. Only reads the games folder, and looks for new games every minute.
 A game is known by its contents, so renaming its file keeps everybody's saves.
 Saves: /var/lib/home-games/saves/PLAYER/GAME: 'sav' (what the game itself saved), 'state' (the exact moment, to continue from), 'old' (earlier saves, newest 5).
+SAVES/PLAYER/online/id: who the player is in online games.
 A removed player's saves go to /var/lib/home-games/removed."""
 import hashlib, http.server, io, json, os, re, secrets, shutil, socketserver, sys, struct, threading, time, urllib.parse, zipfile
 from PIL import Image, ImageFilter
@@ -80,6 +81,11 @@ def icon(head, rom):
     if all(os.path.exists(f"{ART}/{k}-{s}.jpg") for s in "sl"): return k
     c = max(used, key=used.get); bg = Image.new("RGB", (1, 2)); bg.putpixel((0, 0), tuple(int(v * .62 + 22) for v in c)); bg.putpixel((0, 1), tuple(int(v * .22 + 10) for v in c)); q = bg.resize((640, 640), Image.BICUBIC)
     m = im.resize((384, 384), Image.NEAREST); q.paste(m, (128, 128), m); return keep(q, k)
+def online(head, rom):
+    """Every DS game that can go online carries Nintendo's connection settings, a file called utility.bin"""
+    at, n = struct.unpack_from("<II", head, 0x40)
+    if not 0x200 <= at < rom.size or not n: return False
+    rom.g.seek(at); return b"utility.bin" in rom.g.read(min(n, 1 << 20))
 def scan():
     if DRIVE and not os.path.ismount(DRIVE): view.update(games=[], state="drive"); games.clear(); return
     try: files = {e.name: e for e in os.scandir(DIR) if not e.name.startswith(".") and e.is_file(follow_symlinks=False)}
@@ -94,7 +100,7 @@ def scan():
         if ext.lower() not in KIND and ext.lower() != ".zip": continue
         try:
             s = files[n].stat(follow_symlinks=False); key = [s.st_mtime_ns, s.st_size]; had = index.get(n)
-            if not had or had["key"] != key:
+            if not had or had["key"] != key or had.get("kind") == "ds" and "net" not in had:
                 if now - s.st_mtime < 15 and now - s.st_ctime < 15: view["soon"] = True; continue   # still being copied: next round
                 had = {"key": key}
                 try:
@@ -105,6 +111,9 @@ def scan():
                         if had["kind"] == "ds" and len(head) == 0x200:
                             try: had["icon"] = icon(head, r)
                             except Exception as x: print("No picture in", ascii(n), type(x).__name__, flush=True)
+                            try: had["net"] = online(head, r)
+                            except Exception: had["net"] = False
+                        elif had["kind"] == "ds": had["net"] = False
                 except (ValueError, KeyError, NotImplementedError, RuntimeError, zipfile.BadZipFile) as x: had["why"] = str(x)[:80] or type(x).__name__; print("Left out:", ascii(n), had["why"], flush=True)
                 index[n] = had
             if "id" not in had or had["id"] in new: continue
@@ -118,7 +127,7 @@ def scan():
                     pics[p] = (pk, k); c = k or c
             if c and not os.path.exists(f"{ART}/{c}-l.jpg"): index.pop(n); pics.pop(p, None); c = ""   # made again next time
             used.add(c); new[had["id"]] = (files[n].path, had["size"], s.st_mtime_ns); ext = {"ds": "nds"}.get(had["kind"], had["kind"])
-            out.append({"id": had["id"], "t": title(stem), "k": had["kind"], "f": f"{had['id']}-{s.st_mtime_ns // 10**9:x}.{ext}", "c": c})
+            out.append({"id": had["id"], "t": title(stem), "k": had["kind"], "f": f"{had['id']}-{s.st_mtime_ns // 10**9:x}.{ext}", "c": c, **({"o": 1} if had.get("net") else {})})
         except OSError as x: print("Can't read", ascii(n), type(x).__name__, flush=True)
     for n in [n for n in index if n not in files]: del index[n]
     if json.dumps(index, sort_keys=True) != was: write(INDEX, json.dumps(index).encode())
@@ -175,6 +184,18 @@ def player(d):
         if os.path.isdir(f"{SAVES}/{x['id']}"): os.makedirs(GONE, exist_ok=True); os.replace(f"{SAVES}/{x['id']}", f"{GONE}/{x['id']}-{int(time.time())}"); write(f"{GONE}/{x['id']}.json", json.dumps(x).encode())
     else: raise Bad(400, "Unknown")
     write(PLAYERS, json.dumps(l).encode()); return x
+def wifi(p):
+    """Who this player is online: 14 bytes a DS game makes on its first visit. The same for all games of the player; without it a friend code is lost"""
+    try: return open(f"{SAVES}/{p}/online/id").read(28)
+    except FileNotFoundError: return ""
+def put_wifi(d):
+    p, i = d.get("p"), d.get("id")
+    if not any(x["id"] == p for x in people()): raise Bad(404, "This player isn\u2019t there any more", gone=1)
+    if not isinstance(i, str) or not re.fullmatch(r"[0-9a-f]{28}", i): raise Bad(400, "Unknown")
+    now = wifi(p)
+    if now not in (i, d.get("was")): raise Bad(409, "Went online on another device in the meantime")
+    if now != i: os.makedirs(f"{SAVES}/{p}/online", exist_ok=True); write(f"{SAVES}/{p}/online/id", i.encode())
+    return {"ok": True}
 def touch(p, g):
     os.makedirs(spot(p, g), exist_ok=True)
     with open(spot(p, g) + "/played", "w"): pass
@@ -249,6 +270,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 for b in r.parts(): b = b[:left]; self.wfile.write(b); left -= len(b)
                 if left: self.close_connection = True
             return
+        m = re.fullmatch(r"/online/([0-9a-f]{8})", p)
+        if m: self.save(f"/save/{m[1]}/{'0' * 16}"); return self.out(200, {"id": wifi(m[1])})
         m = self.save(p)
         with lock:
             if not m[3]: return self.out(200, {"sav": sav(m[1], m[2]), "state": state(m[1], m[2])})
@@ -274,6 +297,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.out(200, put(m[1], m[2], m[3], b, q))
             try: d = json.loads(b or b"{}"); assert isinstance(d, dict)
             except (ValueError, AssertionError): raise Bad(400, "Unknown") from None
+            if u.path == "/online": return self.out(200, put_wifi(d))
             if u.path == "/player": return self.out(200, player(d))
             if u.path == "/played": m = self.save(f"/save/{d.get('p')}/{d.get('g')}"); (m[2] in games) and touch(m[1], m[2]); return self.out(200, {"ok": True})
         raise Bad(404, "Not found")

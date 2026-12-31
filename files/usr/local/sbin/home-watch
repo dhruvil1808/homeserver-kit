@@ -7,7 +7,8 @@ State: /var/lib/home-watch/state.json. Limits are at the top of each part."""
 import datetime as dt, glob, importlib.machinery, importlib.util, ipaddress, json, os, re, shutil, subprocess, sys, time
 sys.dont_write_bytecode = True
 E = os.environ.get; L = importlib.machinery.SourceFileLoader("home_notify", E("WATCH_NOTIFY", "/usr/local/sbin/home-notify")); N = importlib.util.module_from_spec(importlib.util.spec_from_loader("home_notify", L)); L.exec_module(N)
-STATE = E("WATCH_STATE", "/var/lib/home-watch/state.json"); POWER = E("WATCH_POWER", "/sys/class/power_supply"); DATA = E("WATCH_DATA", "/srv/data"); card, esc = N.card, N.esc
+STATE = E("WATCH_STATE", "/var/lib/home-watch/state.json"); POWER = E("WATCH_POWER", "/sys/class/power_supply"); DATA = E("WATCH_DATA", "/srv/data"); esc = N.esc
+def card(icon, title, lines=(), below=()): return N.card(icon, title, [s for l in lines for s in N.sentences(l)], below)   # one bullet for each sentence
 RED, GREEN = "\U0001F534", "\U0001F7E2"; S = {}
 def save(): N.write(STATE, S)
 def tell(text, quiet=False): N.send(text, quiet=quiet)
@@ -15,17 +16,17 @@ def at(t): return time.strftime("%H:%M" if time.strftime("%F", time.localtime(t)
 def lasted(s):
     m = max(1, round(s / 60)); return f"{m} min" if m < 60 else f"{m // 60} h {m % 60} min" if m < 2880 else f"{m // 1440} days"
 def judge(name, bad, down, up, delay=0, settle=60, quiet=False, now=None):
-    """Tells once when something has been wrong for `delay` seconds and once when it is right again. down() and up() give (title, lines)"""
+    """Tells once when something has been wrong for `delay` seconds and once when it is right again. down() and up() give (title, lines), or None when another message already says it"""
     now = now or time.time(); a = S.setdefault("wrong", {}); s = a.get(name)
     if bad:
         if not s: s = a[name] = {"since": now}
         s["last"] = now; s.pop("good", None)
         if not s.get("told") and now - s["since"] >= delay:
-            t, l = down(); tell(card(RED, t, [f"\U0001F552 Since {at(s['since'])}"] + l), quiet); s["told"] = True; save()
+            x = down(); x and tell(card(RED, x[0], [f"Since {at(s['since'])}"] + x[1]), quiet); s["told"] = True; save()
     elif s:
         s.setdefault("good", now); late = not s.get("told") and s["last"] - s["since"] >= delay   # it was wrong long enough, but could not be told
         if not s.get("told") and not late: del a[name]
-        elif now - s["good"] >= settle: t, l = up(); tell(card(GREEN, t, [f"\U0001F552 {at(s['since'])} to {at(s['good'])}, {lasted(s['good'] - s['since'])}"] + l), quiet); del a[name]; save()
+        elif now - s["good"] >= settle: x = up(); x and tell(card(GREEN, x[0], [f"{at(s['since'])} to {at(s['good'])}, {lasted(s['good'] - s['since'])}"] + x[1]), quiet); del a[name]; save()
 def rd(p, other=None):
     try: return open(p).read().strip()
     except OSError: return other
@@ -40,6 +41,7 @@ def power():
     on = rd(supply("Mains") + "/online")
     if on not in ("0", "1") or not os.path.isdir(supply("Battery")): return   # not a laptop
     n, left = battery()
+    if on == "0": S["power_off"] = time.time()
     judge("power", on == "0", lambda: ("Power cut", [f"\U0001F50B The server runs on its battery: {n}%{left}"]), lambda: ("Power is back", [f"\U0001F50B Battery {n}%, charging"]), delay=20, settle=20, quiet=N.night())
     s = S.get("wrong", {}).get("power")
     if s and s.get("told") and on == "0":
@@ -96,7 +98,7 @@ def newcomers():
     now = time.time(); day = int(now // 86400); seen = {}
     for d in reversed([d for d in D if d]):   # the Decos last, they know the place
         for m, name, at_ in d["seen"]:
-            if m not in ours and not any(u[4:10] == m[4:10] for u in units): seen[m] = (name if name and name != "Unnamed device" else (seen.get(m) or ("",))[0], at_)
+            if m not in ours and not any(u[4:10] == m[4:10] for u in units): seen[m] = (name if name and name != "Unnamed device" else (seen.get(m) or ("",))[0], at_ or (seen.get(m) or ("", ""))[1])
     known = S.get("known")
     if known is None:
         if D[1] or not os.path.exists(CREDR): S["known"] = {m: day for m in seen}; save()   # only with both lists, so nothing is missing from the start
@@ -108,14 +110,14 @@ def newcomers():
     if new:
         made = [int(m[1], 16) & 2 for m, _, _ in new]; one = len(new) == 1
         l = [f"\U0001F4F1 {esc(name or 'No name')}" + (f", on {esc(at_)}" if at_ else ", by cable or on another Wi-Fi") for _, name, at_ in new]
-        tell(card("\U0001F195", "New device on the network" if one else f"{len(new)} new devices on the network", l[:12] + ([f"and {len(l) - 12} more"] if len(l) > 12 else []), (["Phones sometimes change their address, so it can also be one you know."] if any(made) else []) + ["<i>If nobody knows it, change the Wi-Fi password.</i>"]), quiet=N.night())
+        tell(N.card("\U0001F195", "New device on the network" if one else f"{len(new)} new devices on the network", l[:12] + ([f"and {len(l) - 12} more"] if len(l) > 12 else []), (["Phones sometimes change their address, so it can also be one you know."] if any(made) else []) + ["<i>If nobody knows it, change the Wi-Fi password.</i>"]), quiet=N.night())
     old = dict(known); known.update({m: day for m in seen if m in known or any(m == x[0] for x in new)})
     for m in [m for m, t in known.items() if day - t > 400]: del known[m]
     S["maybe"] = {m: t for m, t in wait.items() if m in seen and m not in known}
     if known != old: save()
 
 # ---- internet, ad blocker, apps and backups ----
-BACKUP = E("WATCH_BACKUP", "/opt/apps/goto/site/backup.json"); APP = {"goto": "Hub pages", "jellyfin": "Movies and photos", "go2rtc": "Camera player", "proton-vpn": "VPN", "proton-tailscale": "VPN (Tailscale)", "docker not answering": "Docker, which runs the apps,"}
+BACKUP = E("WATCH_BACKUP", "/opt/apps/goto/site/backup.json"); APP = {"goto": "Hub pages", "sites": "Websites", "jellyfin": "Movies and photos", "go2rtc": "Camera player", "proton-vpn": "VPN", "proton-tailscale": "VPN (Tailscale)", "docker not answering": "Docker, which runs the apps,"}
 def services():
     R = newest(); now = time.time(); wrong = S.setdefault("wrong", {})
     if not R or now - R[-1]["t"] > 300: return
@@ -128,12 +130,13 @@ def services():
         elif away and f and f.get("fibre") and f["time"] >= (since or now) and S.get("fibre_away") != "down": S["fibre_away"] = "up" if f["fibre"].get("up") else "down"   # home-router reads every minute while the internet is gone
         line = {"down": "\U0001F4E1 The fibre line was down. Check the thin fibre cable at the router, then call your internet provider.", "up": "\U0001F4E1 The router and the fibre line were fine. The problem was further on, at your internet provider."}.get(S.get("fibre_away"), "\U0001F4E1 The router was working.")
         why = lambda: ["\U0001F4E1 The router didn\u2019t answer the server either."] if S.get("router_away") else [line]
-        judge("internet", away, lambda: ("No internet", why()), lambda: ("The internet is back", why()), delay=180, settle=60, quiet=N.night())
+        cut = lambda s: S.get("router_away") and time.time() - S.get("power_off", 0) < s   # the router went off with the power: one event, and the power cut is already told
+        judge("internet", away, lambda: None if cut(300) else ("No internet", why()), lambda: None if cut(900) else ("The internet is back", why()), delay=180, settle=60, quiet=N.night())
     d = next((x for x in reversed(R) if x.get("dns")), None)   # asked every 5 minutes, every minute while it fails
     if d and now - d["t"] < 420 and not away:
         judge("ads", d["dns"].get("adguard") is None and d["dns"].get("direct") is not None, lambda: ("The ad blocker is not answering", ["\U0001F310 Websites may not open at home."]), lambda: ("The ad blocker works again", []), delay=180, settle=60)
     bad = set(r.get("apps_bad") or []); none = "docker not answering"; bad = {none} if none in bad else bad
-    units = {"service " + u for u in r.get("units_bad") or [] if not u.startswith("backup-system")}   # backups have their own alert
+    units = {"service " + u for u in r.get("units_bad") or [] if not u.startswith(("backup-system", "restart-if-needed"))}   # these have their own messages
     for k in sorted(bad | units | {k[4:] for k in wrong if k.startswith("app ")}):
         if none in bad and k != none and not k.startswith("service "): continue   # can't tell
         name = APP.get(k) or (k[8:].removesuffix(".service") if k.startswith("service ") else k)
@@ -148,10 +151,12 @@ def pages(r, stopped, blind):
         judge("page " + k, ms is None, lambda: (name + (" doesn\u2019t open"), [f"\U0001F5A5 The app runs, but {what[0].lower() + what[1:]} answer."]), lambda: (name + " opens again", []), delay=300, settle=120, quiet=N.night())
 def backups():
     b = N.load(BACKUP) or {}; now = time.time(); t = b.get("time", 0); old = now - t > 26 * 3600
+#@if SITES
+    judge("backup sites", bool(b.get("sites_big")), lambda: ("The websites are too big for the backup", ["\U0001F4BE Everything else is backed up. Together they may use 1 GB."]), lambda: ("The websites are in the backup again", []), quiet=N.night())
+#@end
     judge("backup", not b.get("ok") or old, lambda: ("The backup didn\u2019t work" if not b.get("ok") else "No backup last night", [f"\U0001F4BE The last good one is from {time.strftime('%A %d %B, %H:%M', time.localtime(t))}." if t else "\U0001F4BE There is no good backup yet."]), lambda: ("Backups work again", [f"\U0001F4BE {b.get('gb')} GB of {b.get('limit')} GB used"]), quiet=N.night())
     judge("backup room", bool(b.get("near") or b.get("dropped")), lambda: ("Backups are almost at their limit", [f"\U0001F4BE {b.get('gb')} GB of {b.get('limit')} GB used"] + (["The oldest ones were removed to make room."] if b.get("dropped") else [])), lambda: ("Backups have room again", [f"\U0001F4BE {b.get('gb')} GB of {b.get('limit')} GB used"]), quiet=N.night())
-STICKS = E("WATCH_STICKS", "/etc/home-usb-backup.json"); STICKED = E("WATCH_STICKED", "/var/lib/home-usb-backup/status.json"); UDEV = E("WATCH_UDEV", "/run/udev/data")
-def plugged(u): return any(f"E:ID_FS_UUID={u}\n" in (rd(f) or "") + "\n" for f in glob.glob(UDEV + "/b*"))   # this service can't see /dev/disk (PrivateDevices)
+SPEED = E("WATCH_SPEED", "/opt/apps/goto/site/speed.json")
 def speed():
     """One slow test can be chance; three in a row aren't (home-speed counts them)"""
     d = N.load(SPEED) or {}; s = d.get("slow") or {}; u = d.get("usual"); n = s.get("n", 0)
@@ -190,14 +195,14 @@ def security():
         q = re.match(r"Accepted (\S+) for (\S+) from (\S+) port \d+ ssh2(?:: \S+ (\S+))?", m)
         if q and (k := f"{q[2]}|{q[3]}|{q[4]}") not in c["known"]:
             same = any(x.endswith("|" + str(q[4])) for x in c["known"])
-            tell(card("\U0001F6E1", "New sign-in to the server", [f"\U0001F552 {at(t)}", f"\U0001F464 {esc(q[2])}", f"\U0001F4CD {esc(q[3])}, {where(q[3])}", "\U0001F511 A key used before, from a new address" if same else "\U0001F511 <b>A key not seen before</b>"], ["<i>If this wasn\u2019t one of you, turn on safe mode in the hub.</i>"])); c["known"] = (c["known"] + [k])[-200:]
+            tell(card("\U0001F6E1", "New sign-in to the server", [f"\U0001F552 {at(t)}", f"User: {esc(q[2])}", f"From: {esc(q[3])}, {where(q[3])}", "\U0001F511 A key used before, from a new address" if same else "\U0001F511 <b>A key not seen before</b>"], ["<i>If this wasn\u2019t one of you, turn on safe mode in the hub.</i>"])); c["known"] = (c["known"] + [k])[-200:]
         q = re.match(r"(?:Failed \S+ for (?:invalid user )?.* from|Connection (?:closed|reset) by (?:authenticating|invalid) user .*?) (\S+) port \d+", m)
         if q:
             ip = q[1].split()[-1]; c["tries"] = [x for x in c["tries"] if t - x[0] < 600] + [[t, ip]]
-            if sum(x[1] == ip for x in c["tries"]) >= 5: tell(card(RED, "Someone is trying to get into the server", [f"\U0001F552 {at(t)}", f"\U0001F4CD {esc(ip)}, {where(ip)}", "5 failed sign-ins in 10 minutes. Passwords don\u2019t work there, only keys."])); c["tries"] = [x for x in c["tries"] if x[1] != ip]
+            if sum(x[1] == ip for x in c["tries"]) >= 5: tell(card(RED, "Someone is trying to get into the server", [f"\U0001F552 {at(t)}", f"From: {esc(ip)}, {where(ip)}", "5 failed sign-ins in 10 minutes. Passwords don\u2019t work there, only keys."])); c["tries"] = [x for x in c["tries"] if x[1] != ip]
         q = re.fullmatch(r"Wrong (password|PIN|login password) from (\S+), number (\d+)", m)
         if q and int(q[3]) in (3, 5):
-            tell(card("\U0001F6E1", f"{q[3]} wrong {'System password' if q[1] == 'password' else q[1]}s", [f"\U0001F552 {at(t)}", f"\U0001F4CD {esc(q[2])}, {where(q[2])}"] + (["\U0001F512 Locked for 15 minutes"] if q[3] == "5" else [])))
+            tell(card("\U0001F6E1", f"{q[3]} wrong {'System password' if q[1] == 'password' else q[1]}s", [f"\U0001F552 {at(t)}", f"From: {esc(q[2])}, {where(q[2])}"] + (["\U0001F512 Locked for 15 minutes"] if q[3] == "5" else [])))
         c["cursor"] = cur; save()
 
 # ---- rain in the next three hours: between 07:00 and 21:00, once in six hours, not when it already rains ----
@@ -231,16 +236,36 @@ def media():
     if not os.path.ismount(DATA): return
     new = library(); old = S.get("media")
     if old is None: S["media"] = new; return save()
-    last = S.get("media_last"); S["media_last"] = new; l = []
+    last = S.get("media_last"); S["media_last"] = new; l = []; met = []
     if last != new: return
+    fresh_ = [k.split("/", 1)[1] for k in new if not old.get(k)]
+    try: met = N.wished(fresh_) if fresh_ else []
+    except (OSError, ValueError, KeyError, TypeError) as e: print("The wish list can't be read:", type(e).__name__, flush=True)
+    star = lambda name: ", from the wish list" if any(x[0] == name for x in met) else ""
     for k, (n, _) in new.items():
         kind, name = k.split("/", 1); had = (old.get(k) or [0])[0]
-        if kind == "movies" and not had: l.append("\U0001F3AC " + esc(tidy(name)))
-        elif kind == "shows" and n > had: l.append("\U0001F4FA " + esc(tidy(name)) + (f", {n - had} new episode{'s' if n - had > 1 else ''}" if had else f", {n} episode{'s' if n > 1 else ''}"))
-    if l: tell(card("\U0001F37F", "New to watch", l[:12] + ([f"and {len(l) - 12} more"] if len(l) > 12 else [])), quiet=N.night())
+        if kind == "movies" and not had: l.append("\U0001F3AC " + esc(tidy(name)) + star(name))
+        elif kind == "shows" and n > had: l.append("\U0001F4FA " + esc(tidy(name)) + (f", {n - had} new episode{'s' if n - had > 1 else ''}" if had else f", {n} episode{'s' if n > 1 else ''}" + star(name)))
+    if l: tell(N.card("\U0001F37F", "New to watch", l[:12] + ([f"and {len(l) - 12} more"] if len(l) > 12 else [])), quiet=N.night())
+    for _, i, at_, t in met:   # told, so off the list
+        try: N.board_post("tick", {"id": i, "n": at_, "t": t, "on": True})
+        except OSError as e: print("The wish stays on the list:", type(e).__name__, flush=True)
     if new != old: S["media"] = new; save()
 
-PARTS = ((power, 10), (security, 30), (devices, 60), (services, 60), (fibre, 300), (newcomers, 60), (speed, 300), (space, 600), (media, 300), (rain, 1800))
+# ---- the assistant's ChatGPT plan: told at 80% and when it is used up, once until it starts again ----
+USAGE = E("WATCH_USAGE", "/var/lib/home-ask/usage.json"); AI_OFF = E("WATCH_AI_OFF", "/var/lib/home-ask/off")
+def plan():
+    u = N.load(USAGE) or {}; now = time.time(); l = [x for x in u.get("limits") or [] if not x.get("name") and (not x.get("resets") or x["resets"] > now)]; old = S.get("plan")
+    if not l or now - u["time"] > 10800 or os.path.exists(AI_OFF): return
+    w = max(l, key=lambda x: x["used"]); level = 100 if u.get("out") or w["used"] >= 100 else 80 if w["used"] >= 80 else 0
+    if old and (now >= (old.get("until") or now + 1) or w["used"] < 70 and not level): del S["plan"]; old = None; save()   # started again, or a bigger plan
+    if level <= (old or {}).get("level", 0): return
+    m = w.get("minutes") or 0; kind = "spending limit" if w.get("cap") else "weekly limit" if m == 10080 else "monthly limit" if 40000 <= m <= 45000 else f"{round(m / 60)}-hour limit" if m else "limit"
+    r = w.get("resets"); again = f"It starts again on {time.strftime('%-d %b at %H:%M', time.localtime(r))}." if r else "I don\u2019t know when it starts again."
+    tell(card("\U0001F4CA", "The assistant\u2019s limit is used up", [f"The {kind} of its ChatGPT plan is reached. It can\u2019t answer questions for now.", again, "Alerts, reminders and /help still work."]) if level == 100 else card("\U0001F4CA", f"The assistant has {100 - w['used']}% left", [f"That is what remains of the {kind} of its ChatGPT plan.", again]), quiet=True)
+    S["plan"] = {"level": level, "until": r}; save()
+
+PARTS = ((power, 10), (security, 30), (devices, 60), (services, 60), (fibre, 300), (newcomers, 60), (speed, 300), (space, 600), (media, 300), (rain, 1800), (plan, 300))
 #@if DATA_DRIVE
 PARTS += ((backups, 600),)
 #@end

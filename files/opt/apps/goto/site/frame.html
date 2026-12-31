@@ -4,13 +4,13 @@
 <title>Screensaver photos</title><style>
 #grid{flex:1;min-height:0;display:grid;gap:.5rem;touch-action:pan-y}.ph{position:relative;border-radius:1rem;overflow:hidden;background:var(--card);min-width:0;min-height:0}.ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .ph::after{content:"";position:absolute;right:.45rem;top:.45rem;width:1.7rem;height:1.7rem;border-radius:50%;border:2px solid #fff;background:#0007}.ph[aria-pressed=true]{outline:3px solid var(--good);outline-offset:-3px}.ph[aria-pressed=true]::after{content:"\2713";background:var(--good);color:#fff;border-color:var(--good);font-weight:800;display:grid;place-items:center}
-.bar{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:.6rem}#jump{flex:1 1 6rem;min-width:5rem;height:2.6rem;}#pos{color:var(--ob2);font-weight:600;white-space:nowrap}
+.bar .bt{background:none;color:var(--ob);text-shadow:var(--ts);border-color:color-mix(in srgb,var(--ob) 26%,#0000)}.bar .bt[aria-pressed=true]{background:var(--ab);color:#fff;text-shadow:none}.bar{flex:none;display:flex;flex-wrap:wrap;align-items:center;gap:.6rem}#jump{flex:1 1 6rem;min-width:5rem;height:2.6rem;}#pos{color:var(--ob2);font-weight:600;white-space:nowrap}
 #gate #err{color:var(--bad);min-height:1.4em;margin:.5rem 0}#none{margin:auto;color:var(--ob2);text-align:center;grid-column:1/-1}
-@media(max-width:46rem){#jump{order:9;flex-basis:100%;height:1.8rem}.bar .bt{padding:0 .9rem}.statusline{font-size:.9rem}.pagetitle{font-size:1.1rem}}
+@media(max-width:46rem){#jump{order:9;flex-basis:100%;height:1.8rem}.bar{gap:.4rem}.bar .bt{padding:0 .72rem;font-size:.92rem}.statusline{font-size:.9rem}.pagetitle{font-size:1.1rem}}
 </style></head><body class="page"><div id="bg"></div><header class="topbar">
 <a class="pill" href="/home">Home</a>
 <h1 class="pagetitle">Screensaver photos</h1><div class="statusline" id="state" role="status"></div></header>
-<main><form id="gate" class="card gatec" hidden><h2>Enter the System password</h2><p>Then choose the photos to show on the laptop.</p><input class="inp secret" id="pw" aria-label="System password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64"><p id="err" role="alert"></p><button class="bt p">Open</button></form>
+<main><form id="gate" class="card gatec" hidden><h2>Enter the System password</h2><p>Then choose the photos to show on the server&rsquo;s screen.</p><input class="inp secret" id="pw" aria-label="System password" placeholder="Password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64"><p id="err" role="alert"></p><button class="bt p">Open</button></form>
 <section id="grid" hidden></section><div class="bar" id="bar" hidden><button class="bt" id="prev" type="button" aria-label="Previous page">&#8249;</button><span id="pos"></span><button class="bt" id="next" type="button" aria-label="Next page">&#8250;</button><input id="jump" class="rng" type="range" min="1" value="1" aria-label="Page"><button class="bt" id="page" type="button"></button><button class="bt" id="only" type="button" aria-pressed="false">Chosen only</button></div></main>
 <script src="/hub.js"></script><script>
 let all=[],chosen=new Set(),view=[],first=0,n=1,only=false,queue=Promise.resolve();

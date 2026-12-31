@@ -6,6 +6,7 @@ wanted(){ :; }
 T="update-apps renew-goto-cert home-uptime"
 finished(){ systemctl is-enabled -q update-apps.timer renew-goto-cert.timer home-uptime.timer && active home-diag && [ -s /opt/apps/goto/site/uptime.json ] && { ! on DATA_DRIVE || { systemctl is-enabled -q backup-system.timer && ls /srv/data/.system-backup/repo/config; }; }; }
 perform(){
+  apt_get traceroute   # finds the first station of your internet provider, to see where a break is
   local t; if on DATA_DRIVE; then T="$T backup-system"; apt_get borgbackup; fi
   for t in $T; do put usr/local/sbin/$t 755; put etc/systemd/system/$t.service; put etc/systemd/system/$t.timer; done
   put usr/local/sbin/home-diag 755; put etc/systemd/system/home-diag.service; systemctl daemon-reload

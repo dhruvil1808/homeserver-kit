@@ -84,6 +84,13 @@ def password_ok(pw, who):
         c.request("POST", "/check-password", json.dumps({"password": str(pw)[:64]}), {"X-Home": "1", "X-Forwarded-For": who})
         r = c.getresponse(); d = json.loads(r.read()); return r.status == 200 and d.get("ok") is True, r.status, d.get("error")
     except Exception as e: print("password check:", e, flush=True); return False, 503, "The password can't be checked right now"
+def home():
+    """The server's own country, from its time zone: the page shows it on the map"""
+    try:
+        z = os.path.realpath("/etc/localtime").split("/zoneinfo/")[1]
+        return next(l[:2] for l in open("/usr/share/zoneinfo/zone.tab") if l[0] != "#" and l.split()[2] == z)
+    except (OSError, IndexError, StopIteration): return None
+HOME = home()
 def safe(): return os.path.isdir("/run/homesafe")   # safe mode: no internet
 class H(http.server.BaseHTTPRequestHandler):
     timeout = 20
@@ -96,7 +103,7 @@ class H(http.server.BaseHTTPRequestHandler):
         off = current() == "off"
         if off and not S["switching"]: S["seen"] = None; S["at"] = 0
         elif not S["switching"] and time.time() - S["at"] > 45: look()
-        return {"safe": safe(), "off": off, "current": current(), "countries": countries(), "companies": COMPANIES, "room": ROOM - len(countries()), "switching": S["switching"], "connected": bool(S["seen"]) and not S["switching"], "location": S["seen"], "error": S["error"]}
+        return {"safe": safe(), "off": off, "current": current(), "countries": countries(), "companies": COMPANIES, "room": ROOM - len(countries()), "switching": S["switching"], "connected": bool(S["seen"]) and not S["switching"], "location": S["seen"], "error": S["error"], "home": HOME}
     def do_GET(self):
         d = self.state(); self.out(200 if self.path != "/health" or d["connected"] or d["switching"] or d["off"] or d["safe"] else 503, d)
     do_HEAD = do_GET

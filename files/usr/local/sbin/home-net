@@ -24,7 +24,7 @@ learn(){ local n; [ -n "$MACS" ] || return; n=$(ip -4 neigh show dev "$1" 2>/dev
 # how many of them answer. Two are needed: one may be just the unit the cable goes into
 count(){ local a p=() n=0; learn "$1"; for a in $(cat $KNOWN 2>/dev/null); do ping -q -c2 -i0.3 -W1 -I "$1" "$a" >/dev/null 2>&1 & p+=($!); done; for a in "${p[@]}"; do wait "$a" && n=$((n + 1)); done; others=$n; (( n >= 2 )); }
 works(){ local i; for i in $(seq 15); do has "$1" && { ping -q -c1 -W1 -I "$1" $GW >/dev/null 2>&1 || count "$1"; } && return 0; sleep 1; done; return 1; }
-# kept in /run/home-net/state: what is used, whose address it is (router = given by it, own = set by the server itself)
+# for the logs (home-diag): what is used, whose address it is (router = given by it, own = set by the server itself)
 note(){ local a=none s; if has "$1"; then
     if [ "$1$3" != "$seen" ] || (( SECONDS - looked >= 300 )); then seen=$1$3; looked=$SECONDS; from=own; timeout 5 dhcpcd -U "$1" 2>/dev/null | grep -q '^dhcp_server_identifier=' && from=router; fi
     a=$from; else seen=""; fi

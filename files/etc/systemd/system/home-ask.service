@@ -1,0 +1,32 @@
+[Unit]
+Description=Gatekeeper of the family assistant: decides what Codex may see and do
+After=home-extras.service
+Before=home-notify.service
+[Service]
+ExecStart=/usr/local/sbin/home-ask run
+# look: only looking. board: also the family board. all: also offering repairs to the owner
+Environment=ASK_PARTS=all
+Group=homecodex
+RuntimeDirectory=home-ask
+RuntimeDirectoryMode=0750
+StateDirectory=home-ask
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=10
+Nice=10
+MemoryMax=200M
+PrivateNetwork=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_UNIX
+InaccessiblePaths=-/srv/data/photos -/srv/data/.system-backup -/run/camera-secrets -/run/home-cam -/run/home-system -/run/home-vpn -/run/home-passwords -/run/home-logs -/opt/apps/proton -/opt/apps/go2rtc -/var/lib/home-system -/var/lib/home-notify -/run/docker.sock
+# what it never needs: passwords and keys, the ad blocker's list of visited sites, raw logs with addresses
+InaccessiblePaths=-/etc/shadow -/etc/gshadow -/etc/ssh -/etc/sudoers.d -/etc/network/interfaces -/etc/wpa_supplicant -/etc/home-router.json -/etc/home-decos.json -/opt/AdGuardHome -/var/lib/tailscale -/var/lib/samba -/var/backups -/var/lib/home-codex -/var/log/home-diag/detail
+[Install]
+WantedBy=multi-user.target

@@ -14,14 +14,14 @@ css.replaceSync(`*{box-sizing:border-box;margin:0}
 .c{position:absolute;left:50%;top:50%;translate:calc(-50% + var(--x,0vw)) calc(-50% + var(--y,0vh));transition:translate 6s ease-in-out,opacity .3s;text-align:center;white-space:nowrap}
 .t{font-size:28vmin;font-weight:600;line-height:.95;letter-spacing:-.045em}
 .d{margin-top:3vmin;font-size:3.6vmin;color:#a9aeab}
-.p{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:2.2vmin;background:#0f1010}
+.p{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:2.4vmin;background:linear-gradient(#1f2120,#0f1010)}
 .on .p{display:flex}.on .c{opacity:0}
-h1{font-size:3.6vmin;font-weight:600}
+h1{font-size:4vmin;font-weight:660;letter-spacing:-.02em}
 .dots{height:3vmin;display:flex;gap:1.6vmin;align-items:center}.dots i{width:1.9vmin;height:1.9vmin;border-radius:50%;background:#3fae78}
 .m{min-height:1.4em;color:#ff8080;font-size:2.4vmin}
-.k{display:grid;grid-template-columns:repeat(3,13vmin);gap:1.8vmin}
-button{all:unset;box-sizing:border-box;height:10.5vmin;display:grid;place-items:center;border-radius:2.2vmin;background:#262827;color:#f1f2f1;font-size:4.2vmin;font-weight:600;cursor:pointer}
-button:active,button.a{background:#3fae78;color:#fff}button.s{background:#1d1e1e;color:#a9aeab;font-size:2.8vmin}button.go{background:#3fae78;color:#fff;font-size:2.8vmin}button.go.off{opacity:.35}
+.k{display:grid;grid-template-columns:repeat(3,13vmin);gap:2vmin 3.2vmin}
+button{all:unset;box-sizing:border-box;height:13vmin;display:grid;place-items:center;border-radius:50%;border:.16vmin solid #ffffff42;color:#f1f2f1;font-size:4.8vmin;font-weight:550;cursor:pointer;transition:background-color .2s}
+@media(hover:hover){button:hover{background:#ffffff12}}button:active,button.a{background:#3fae78;border-color:#0000;color:#fff;transition:none}button.s{border-color:#0000;color:#c3c7c4;font-size:4vmin}button.go{background:#128a55;border-color:#0000;color:#fff;font-size:2.7vmin;font-weight:640}button.go.off{background:none;color:#ffffff6b}
 .fs{position:absolute;inset:0;background:#000}.f{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity 1s linear}.f.in{opacity:1}
 .ph .c{transition:none;text-shadow:0 .2vmin 1.2vmin #000c,0 0 .5vmin #000a}.ph .t{font-size:10vmin;font-weight:400}.ph .d{margin-top:1vmin;font-size:2.8vmin;color:#f1f2f1}
 @media (prefers-reduced-motion:reduce){.c,.f{transition:none}}`);root.adoptedStyleSheets=[css];

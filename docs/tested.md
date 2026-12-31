@@ -2,7 +2,18 @@
 
 The kit was made from a home server in daily use. It is tried on a Debian 13 virtual machine (ARM, 3 GB of memory or less), with a pretend router, phone and camera on a separate network.
 
-## Worked with this version (29 December 2026)
+## Worked with this version (31 December 2026)
+- **Updating a server from the previous version**, step by step, then turning off the new parts, **removing the kit, and installing it again** on the same machine. `install.sh check` ended with "Everything works" each time
+- All pages opening without errors, and without scrolling except the board, with every optional part on and with none, in Chrome and in Safari's engine, on a computer and a phone size: 154 checks in each browser
+- The fault log with made-up breaks, a busy server and a week of data, and the Network page agreeing with it: 64 checks
+- **The assistant's gatekeeper**: 442 checks with made-up questions and requests, including forbidden ones
+- **The assistant's lock**: 56 checks. Codex was told to run commands, read files and reach the home network, and nothing worked
+- The `assistant` step with a pretend Telegram and a pretend sign-in; it stops and asks for a person when there is none. The download addresses answer, and the checksums in the kit are the ones GitHub gives for those files
+- Websites on port 9000: they open, can't reach the home page's programs, and a request from them to the hub is refused
+
+**Not tested with this version:** a real ChatGPT sign-in and a real answer through the kit's own step, the download inside that step, a fresh installation on an empty Debian, and an ordinary Intel or AMD computer.
+
+## Worked with the version of 29 December, not repeated
 - **Updating a server from the previous version**, with all new parts on (`printer`, `games`, `readers`), then all optional parts off, then on again. `install.sh check` ended with "Everything works" with them on
 - All pages opening without errors in Chrome and in Safari's engine, on a computer and a phone size, with the optional parts on and off
 - Print & Scan against a pretend printer: 113 checks, with PDFs, photos, damaged and wrong files
@@ -43,6 +54,7 @@ The kit was made from a home server in daily use. It is tried on a Debian 13 vir
 - The person-only steps refusing to run without a real terminal
 
 ## Only used on the original server, not tested with the kit
+- Real questions to the assistant in a real Telegram group, and a repair approved with the Yes button
 - A real printer, real Decos and a real H660GM-A router. Other models may answer differently
 - Games for DS, and saves on real phones
 - The look for Jellyfin in `docs/jellyfin.css`, with Jellyfin 12.4
@@ -54,6 +66,6 @@ The kit was made from a home server in daily use. It is tried on a Debian 13 vir
 - Cable with Wi-Fi backup, and laptop features: battery alerts, lid, folding, turning, touch, brightness, dimming at night and sound
 - An ordinary Intel or AMD computer. The original server is one, but the kit's installer ran on ARM
 
-**Not tested anywhere for real yet:** the pages staying up while the router is off. On the original server the change passed with a pretend outage and in a simulated network, not with the router's plug pulled.
+**Not tested anywhere for real yet:** the pages staying up while the router is off. On the original server the change passed with a pretend outage and in a simulated network, and has been in daily use since, but the router's plug was never pulled.
 
 If you try one of these, a report of what happened helps others.

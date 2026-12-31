@@ -9,8 +9,26 @@
 	servers {
 		protocols h1 h2
 	}
+	# Addresses of videos hold the viewer's Jellyfin key, so nothing after the ? and no headers go into the log
+	log default {
+		format filter {
+			wrap json
+			request>uri regexp \?.* ?removed
+			request>headers delete
+		}
+	}
 }
 (apps) {
+	# A page on another port of this server (goto/sites) is another website, but the browser sends it the same cookies. It may ask the hub nothing
+	@otherport header_regexp Origin :[0-9]+$
+	rewrite @otherport /refused
+	handle /refused {
+		respond 403
+	}
+#@if SITES
+	@sites path_regexp (?i)^/(sites|websites)/?$
+	redir @sites https://@@TS_HOST@@:9000/ 302
+#@end
 	# Apps below keep their own caching, or they would reload everything each time
 	@own not path /movies/* /photos/* /adblocker/* /fonts/* /games/ejs/* /api/music/art/* /api/music/file/* /api/games/art/* /api/games/file/*
 	header @own Cache-Control "no-store"

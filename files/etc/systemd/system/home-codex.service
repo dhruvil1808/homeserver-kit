@@ -1,0 +1,51 @@
+[Unit]
+Description=Codex for the family assistant, without rights and without the home network
+After=network-online.target home-ask.service
+# switched off stays off, also after a restart of the server
+ConditionPathExists=!/var/lib/home-ask/off
+[Service]
+User=homecodex
+ExecStart=/usr/local/sbin/home-codex run
+Environment=CODEX_HOME=/var/lib/home-codex HOME=/var/lib/home-codex
+RuntimeDirectory=home-codex
+RuntimeDirectoryMode=0750
+StateDirectory=home-codex
+StateDirectoryMode=0700
+UMask=0007
+BindReadOnlyPaths=/etc/home-codex/config.toml:/var/lib/home-codex/config.toml /etc/home-codex/resolv.conf:/etc/resolv.conf
+Restart=on-failure
+RestartSec=10
+Nice=10
+MemoryMax=700M
+TasksMax=150
+CPUQuota=150%
+KillMode=control-group
+# only the internet: nothing at home, not even this server's own pages
+IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# only these programs can be started, so there is no command line even if Codex found a way to ask for one
+NoExecPaths=/ /var/lib/home-codex /run/home-codex /tmp /var/tmp /dev/shm
+ExecPaths=/usr/local/sbin/home-codex /usr/local/lib/home-codex /usr/bin/python3 -/usr/bin/python3.13 -/usr/lib/x86_64-linux-gnu -/usr/lib/aarch64-linux-gnu -/usr/lib/python3.13 -/usr/lib/ld-linux-aarch64.so.1 -/usr/lib64
+TemporaryFileSystem=/srv:ro /opt:ro /home:ro /var/lib:ro /var/log:ro /var/backups:ro
+InaccessiblePaths=-/run/tailscale -/run/dhcpcd -/run/camera-secrets -/run/docker.sock -/run/dbus -/run/systemd/private -/etc/systemd -/etc/home-print.json -/etc/home-map.json -/etc/network -/etc/ssh
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallFilter=@system-service
+[Install]
+WantedBy=multi-user.target

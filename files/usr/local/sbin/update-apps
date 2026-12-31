@@ -14,7 +14,7 @@ def tailnet():
     return '"BackendState": "Running"' in run("docker", "exec", "proton-tailscale", "tailscale", "status", "--json").stdout
 G = "http://127.0.0.1"
 APPS = {"jellyfin": lambda: http(G + "/up/movies"),
-        "go2rtc": lambda: http(G + ":1984/", 401), "goto": lambda: http(G + "/home") and http(G + "/up/ads"), "proton": lambda: http(G + "/up/vpn") and tailnet()}
+        "go2rtc": lambda: http(G + ":1984/", 401), "goto": lambda: http(G + "/home") and http(G + "/up/ads"), "sites": lambda: run("docker", "inspect", "-f", "{{.State.Health.Status}}", "sites").stdout.strip() == "healthy", "proton": lambda: http(G + "/up/vpn") and tailnet()}
 def run(*a, t=1200, **k):
     try: return subprocess.run(a, capture_output=True, text=True, timeout=t, **k)
     except subprocess.TimeoutExpired: return subprocess.CompletedProcess(a, 1, "", "timed out")
@@ -47,7 +47,9 @@ def update(app, check):
     new = {r: image_id(r) for r in refs}; bad = load_bad()
     for r in refs:
         if new[r] in bad: run("docker", "tag", old[r], r); new[r] = old[r]
-    if new == old: return "same", ""
+    if new == old:
+        if app == "sites": must("docker", "compose", "up", "-d", cwd=d)   # shares its image with goto, which may just have fetched a new one
+        return "same", ""
     copy = f"{KEEP}/{app}-{time.strftime('%Y%m%d-%H%M%S')}.tar"
     try:
         must("docker", "compose", "stop", cwd=d)

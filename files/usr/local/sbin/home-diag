@@ -1,17 +1,33 @@
 #!/usr/bin/python3 -I
 """Checks the network and the server once a minute and keeps a log, so faults can be traced afterwards.
   sudo home-diag report [hours]   readable summary (default 24)
+  sudo home-diag details [hours]  everything it knows, in detail (default 24): the fine log below as well
   sudo home-diag once             one check, printed
   sudo home-diag work [minutes]   planned work (default 30, 0 ends it): faults are still kept, but marked and not counted on Monitors
 Log: /var/log/home-diag/DATE.jsonl (7 days). When something breaks, details from that moment go in snap-*.txt.
 Between the checks one ping every 2 seconds runs to each device, so breaks of more than 5 seconds are seen too, with their exact times.
+What those pings say now goes to /run/home-diag/now.json every 2 seconds; the Network page (home-map) shows the same.
+Every 5 seconds: how hot the processor is and which kind of work keeps it busy ("heat" in the log). Kinds only, never what is watched, copied or typed.
+The fine log, detail/fine-DATE.jsonl (7 days, root only), was a program of its own (night-log) until 31 Dec 2026: breaks of 5 to 7 seconds, name lookups, processor, memory, drives and traffic
+every 10 seconds, the hub's own helpers every 30, and every change of cable, Wi-Fi, route and address. It never counts as a fault: Monitors, alerts and the pages use only the log above.
 Never records which sites are visited."""
-import concurrent.futures as cf, datetime as dt, glob, http.client, json, os, re, secrets, socket, ssl, struct, subprocess, sys, threading, time
+import collections, concurrent.futures as cf, datetime as dt, glob, http.client, json, os, re, secrets, socket, ssl, struct, subprocess, sys, threading, time
 E = os.environ.get; DIR = E("DIAG_DIR", "/var/log/home-diag"); CONF = json.load(open(E("DIAG_CONF", "/etc/home-map.json")))
 GW = CONF["router"]; NET = GW.rsplit(".", 1)[0] + "."; OWN = "@@LAN_IP@@"; MAP = "/run/home-map/network.json"
 DEV = {d["id"]: d for d in CONF["decos"] + [CONF[k] for k in ("camera", "printer") if CONF.get(k)] if not d.get("quiet")}
 NAMES = {"router": "@@ROUTER_NAME@@", "internet": "Internet", **{k: d["name"] for k, d in DEV.items()}}
-WORK = E("DIAG_WORK", "/run/home-diag.work"); HUB = "@@TS_HOST@@"; GONE = 7   # three pings without an answer
+WORK = E("DIAG_WORK", "/run/home-diag.work"); NOW = E("DIAG_NOW", "/run/home-diag/now.json"); HUB = "@@TS_HOST@@"; GONE = 7   # three pings without an answer
+MORE = {"line": "The provider's first station", "net2": "Internet (Google)", "net6": "Internet over IPv6"}   # followed too, to see where a break is; never a fault of their own
+FINE = DIR + "/detail"; flock = threading.Lock()
+def put(k, **d):
+    """One line of the fine log"""
+    try:
+        p = f"{FINE}/fine-{time.strftime('%Y-%m-%d')}.jsonl"
+        with flock:
+            os.makedirs(FINE, mode=0o700, exist_ok=True)
+            if not os.path.exists(p) or os.path.getsize(p) < 60e6:
+                with open(p, "a") as f: f.write(json.dumps({"t": round(time.time(), 1), "k": k, **d}, separators=(",", ":")) + "\n")
+    except OSError: pass
 def run(*a, t=15):
     try: return subprocess.run(a, capture_output=True, text=True, timeout=t).stdout
     except Exception: return ""
@@ -38,13 +54,16 @@ def port(ip, p):
     except (OSError, TypeError): return None
 class Watch(threading.Thread):
     """One endless ping. Keeps every time without an answer of more than 5 seconds: [from, to], and to is None while it lasts"""
-    def __init__(self, k, ip): super().__init__(daemon=True); self.k = k; self.ip = ip; self.p = None; self.last = None; self.out = []; self.lock = threading.Lock(); self.start()
-    def answer(self):
+    def __init__(self, k, ip): super().__init__(daemon=True); self.k = k; self.ip = ip; self.p = None; self.last = None; self.out = []; self.ended = []; self.ms = []; self.lock = threading.Lock(); self.start()
+    def answer(self, ms=None):
         now = time.monotonic(), time.time()
         with self.lock:
+            if ms is not None: self.ms.append(ms)
+            if self.last and 5 < now[0] - self.last[0] <= GONE: put("away", who=self.k, since=round(now[1] - (now[0] - self.last[0]) + 2, 1), until=round(now[1], 1))   # too short for a fault
             if self.last and now[0] - self.last[0] > GONE:   # the first ping without an answer went out 2 seconds after the last good one
                 if self.out and self.out[-1][1] is None: self.out[-1][1] = now[1]
                 else: self.out.append([now[1] - (now[0] - self.last[0]) + 2, now[1]])
+                self.ended = [x for x in self.ended if now[1] - x[1] < 900] + [list(self.out[-1])]
             self.last = now
     def run(self):
         while True:
@@ -53,7 +72,7 @@ class Watch(threading.Thread):
             try:
                 self.p = subprocess.Popen(["ping", "-n", "-i2", "-W1", ip], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
                 for l in self.p.stdout:
-                    if "time=" in l: self.answer()
+                    if m := re.search(r"time=([\d.]+)", l): self.answer(float(m[1]))
                 self.p.wait()
             except OSError: pass
             time.sleep(2)
@@ -73,6 +92,84 @@ class Watch(threading.Thread):
         away = sum((b or now) - (max(a, before) if (self.k, a) in self.told else a) for a, b in got); self.told = {(self.k, a) for a, b in got if b is None}
         return round(max(0, away), 1), [[round(a), round(b or now)] for a, b in got]
     told = frozenset()
+    def steady(self, secs):
+        """[lost, average ms, worst ms] of these pings since the last time"""
+        with self.lock: v, self.ms = self.ms, []; ok = self.last
+        return [max(0, round(secs / 2 - len(v) - 1)), round(sum(v) / len(v), 1) if v else None, max(v, default=None)] if ok else None
+    def state(self):
+        """{up, since when it is away, the breaks that ended in the last 15 minutes}, or None when it has never answered"""
+        with self.lock:
+            if not self.last: return None
+            gone = time.monotonic() - self.last[0]; a = self.out[-1][0] if self.out and self.out[-1][1] is None else time.time() - gone + 2
+            return {"up": gone <= GONE, "since": None if gone <= GONE else round(a), "ended": [[round(x), round(y)] for x, y in self.ended if time.time() - y < 900]}
+# which kind of work a service belongs to. The first that fits counts
+KINDS = [(re.compile(a), b) for a, b in ((r"jellyfin", "movies"), (r"smbd", "files"), (r"backup-system", "backup"), (r"update-apps|apt-|unattended-upgrades|man-db", "updates"), (r"user\.slice|run-", "admin"),
+         (r"home-(ask|codex|notify)", "assistant"), (r"home-games", "games"), (r"home-music", "music"), (r"go2rtc|home-cam", "camera"), (r"home-print|cups", "printing"), (r"tailscaled|proton|home-vpn", "vpn"), (r"home-speed", "speedtest"), (r"AdGuardHome", "adblock"),
+         (r"goto|sites|home-(extras|system|passwords|logs)\b", "pages"), (r"docker|containerd", "apps"), (r"home-|smartmontools", "checks"))]
+def kind(unit): return next((b for a, b in KINDS if a.match(unit)), "system")
+class Busy(threading.Thread):
+    """How hot the processor was since the record before, and what it was busy with. Linux counts the processor time of every service itself"""
+    def __init__(self, root="", every=5): super().__init__(daemon=True); self.root = root; self.every = every; self.lock = threading.Lock(); self.old = None; self.names = {}; self.clear(); self.zone = next((z for z in glob.glob(root + "/sys/class/thermal/thermal_zone*") if rd(z + "/type") == "x86_pkg_temp"), None)
+    def clear(self): self.top = None; self.sum = {}; self.busy = self.all = self.gpu = self.secs = 0
+    def look(self):
+        c = [int(x) for x in rd(self.root + "/proc/stat").split("\n")[0].split()[1:9]]; u = {}; g = self.root + "/sys/fs/cgroup"
+        for p in glob.glob(g + "/system.slice/*/cpu.stat") + [g + "/user.slice/cpu.stat"]:
+            m = re.match(r"usage_usec (\d+)", rd(p) or "")
+            if m: u[p.split("/")[-2]] = int(m[1])
+        idle = [int(x) for x in map(rd, glob.glob(self.root + "/sys/class/drm/card*/gt/gt*/rc6_residency_ms")) if x]   # the time the video chip slept
+        return time.monotonic(), c, u, min(idle, default=None)
+    def step(self):
+        new = self.look(); t = int(rd(self.zone + "/temp") or 0) // 1000 if self.zone else None
+        with self.lock:
+            if t and (self.top is None or t > self.top[0]): self.top = [t, int(time.time())]
+            if self.old:
+                a = [x - y for x, y in zip(new[1], self.old[1])]; self.all += sum(a); self.busy += sum(a) - a[3] - a[4]; s = new[0] - self.old[0]; self.secs += s
+                for k, v in new[2].items():   # one that is new counts from its start
+                    if v > (o := self.old[2].get(k, 0)): self.sum[k] = self.sum.get(k, 0) + (v - o) / 1e4   # in hundredths of a second, as /proc/stat
+                if None not in (new[3], self.old[3]): self.gpu += max(0, s - (new[3] - self.old[3]) / 1000)
+            self.old = new
+    def run(self):
+        while True:
+            try: self.step()
+            except Exception as e: print("looking at the processor failed:", type(e).__name__, e, flush=True); time.sleep(60)
+            time.sleep(self.every)
+    def take(self):
+        """{max, at, cpu %, gpu %, by: {kind: % of the whole processor}} since the last time, or None"""
+        with self.lock:
+            if not self.all: return None
+            by = {}; name = lambda k: self.names.get(k[7:-6], "docker") if k.startswith("docker-") else k
+            for k, v in self.sum.items(): by[kind(name(k))] = by.get(kind(name(k)), 0) + v
+            by["system"] = by.get("system", 0) + max(0, self.busy - sum(by.values()))   # Linux itself, such as the encryption of the drives
+            r = {"max": self.top and self.top[0], "at": self.top and self.top[1], "cpu": round(100 * self.busy / self.all), "gpu": round(100 * self.gpu / self.secs) if self.old[3] is not None and self.secs else None,
+                 "by": {k: p for k, v in sorted(by.items(), key=lambda x: -x[1])[:5] if (p := round(100 * v / self.all)) >= 1}}
+            self.clear(); return r
+snapped = {}; soon = [0]
+def at_once(st):
+    """Something stopped answering: a snapshot now, not only with the next record"""
+    new = {NAMES[k] + " not answering" for k, x in st.items() if x and not x["up"] and k in NAMES}; new = {x for x in new if time.time() - snapped.get(x, 0) > 1800}
+    if not new: return
+    snapped.update({x: time.time() for x in new})
+    if time.time() - soon[0] > 60: soon[0] = time.time(); threading.Thread(target=snapshot, args=({"t": int(time.time())}, new), daemon=True).start()
+def share(watch, once=False):
+    """What the endless pings say, for home-map. A device that is away is looked for under a new address every 10 seconds, not only with the next record"""
+    looked = 0
+    while True:
+        try:
+            st = {k: w.state() for k, w in watch.items()}
+            with open(NOW + ".new", "w") as f: json.dump({"time": time.time(), "things": st}, f)
+            os.chmod(NOW + ".new", 0o644); os.replace(NOW + ".new", NOW)
+            if not once: at_once(st)
+            if any(not (x and x["up"]) for x in st.values()) and time.monotonic() - looked > 10:
+                looked = time.monotonic(); seen = addresses()
+                for k, w in watch.items():
+                    ip = k in DEV and seen.get(DEV[k]["mac"])
+                    if ip and ip != w.ip and not (st[k] and st[k]["up"]):
+                        w.ip = ip
+                        if w.p and w.p.poll() is None: w.p.kill()
+        except Exception as e: print("sharing failed:", type(e).__name__, e, flush=True); time.sleep(10)
+        if once: return
+        time.sleep(2)
+def addresses(): return {m[2].lower(): m[1] for m in re.finditer(r"(?m)^(\S+) dev \S+ lladdr (\S+)", run("ip", "-4", "neigh", "show")) if m[1].startswith(NET)}
 def page(k):
     """ms until this service gave a real answer, or None. The hub over its encrypted address, so a certificate that ran out counts too"""
     def ask():
@@ -135,7 +232,7 @@ def smart():
     return out
 def check(pool, mem):
     now = time.time(); r = {"t": int(now), "safe": os.path.isdir("/run/homesafe")}
-    seen = {m[2].lower(): m[1] for m in re.finditer(r"(?m)^(\S+) dev \S+ lladdr (\S+)", run("ip", "-4", "neigh", "show")) if m[1].startswith(NET)}
+    seen = addresses()
     for k, d in DEV.items(): mem.setdefault("ip", {})[k] = seen.get(d["mac"], mem.get("ip", {}).get(k))
     p = {k: pool.submit(ping, ip) for k, ip in {"router": GW, "internet": "1.1.1.1", **mem["ip"]}.items()}
     ts = pool.submit(tail); off = (rd("/opt/apps/proton/active-country") or "off") == "off"   # no country chosen yet counts as off
@@ -144,8 +241,12 @@ def check(pool, mem):
     pg = {k: pool.submit(page, k) for k in PAGES}
     r["link"] = link(); r["ping"] = {k: j.result() for k, j in p.items()}; r["tailscale"] = ts.result(); r["camera_ms"] = cam and cam.result()
     r["proton"] = {"off": True} if off else {"node": pt.result()}
-    if mem.get("dnsbad") or now - mem.get("dns", 0) > 290:   # every 5 minutes, or every minute while it is failing
-        a = pool.submit(dns, OWN); b = pool.submit(dns, "1.1.1.1"); r["dns"] = {"adguard": a.result(), "direct": b.result()}; mem["dns"] = now; mem["dnsbad"] = None in r["dns"].values()
+    if "asked" in mem:   # asked every 10 seconds (names()); it counts as failing when three in a row did
+        l = list(mem["asked"])
+        if l: r["dns"] = {k: next((x[k] for x in reversed(l) if x[k] is not None), None) for k in ("adguard", "direct")}
+    else: a = pool.submit(dns, OWN); b = pool.submit(dns, "1.1.1.1"); r["dns"] = {"adguard": a.result(), "direct": b.result()}
+    if None in r.get("dns", {}).values() or now - mem.get("dns", 0) > 290:
+        mem["dns"] = now
         if not off:
             m = re.search(r"(?m)^loc=(\w\w)", run("docker", "exec", "proton-vpn", "wget", "-qO-", "-T", "6", "https://www.cloudflare.com/cdn-cgi/trace")); r["proton"]["exit"] = m[1] if m else None
     if now - mem.get("smart", 0) > 6 * 3600: r["smart"] = smart(); mem["smart"] = now
@@ -155,15 +256,25 @@ def check(pool, mem):
     r["temp"] = next((int(rd(z + "/temp") or 0) // 1000 for z in glob.glob("/sys/class/thermal/thermal_zone*") if rd(z + "/type") == "x86_pkg_temp"), None)
     r["pages"] = {k: j.result() for k, j in pg.items()}
     if working(): r["work"] = True
-    ps = [l.split("\t") for l in run("docker", "ps", "-a", "--format", "{{.Names}}\t{{.State}}\t{{.Status}}").splitlines()]
-    r["apps_bad"] = sorted(x[0] for x in ps if len(x) == 3 and (x[1] != "running" or "unhealthy" in x[2]) and not ((off or r["safe"]) and x[0].startswith("proton"))) if ps else ["docker not answering"]
+    ps = [l.split("\t") for l in run("docker", "ps", "-a", "--no-trunc", "--format", "{{.Names}}\t{{.State}}\t{{.Status}}\t{{.ID}}").splitlines()]
+    r["apps_bad"] = sorted(x[0] for x in ps if len(x) == 4 and (x[1] != "running" or "unhealthy" in x[2]) and not ((off or r["safe"]) and x[0].startswith("proton"))) if ps else ["docker not answering"]
     r["units_bad"] = [l.split()[0] for l in run("systemctl", "--failed", "--no-legend", "--plain").splitlines() if l.strip() and not re.match(r"run-[pu]?\d", l.split()[0])]   # commands someone started by hand are no part of the server
+    if "busy" in mem: mem["busy"].names = {x[3]: x[0] for x in ps if len(x) == 4} or mem["busy"].names; r["heat"] = mem["busy"].take()
     if "watch" in mem:
         end = time.time(); r["away"] = {}; r["brk"] = {}
         for k, w in mem["watch"].items():
             x = w.take({"router": GW, "internet": "1.1.1.1", **mem["ip"]}.get(k), end, mem.get("end", end - 60))
             if x: r["away"][k] = x[0]
             if x and x[1]: r["brk"][NAMES.get(k, k) + " not answering"] = x[1]
+        if "more" in mem:   # where a break was: the provider's line, further on, or only one address
+            r.update(minute.take()); r["also"] = {}; secs = end - mem.get("end", end - 60)
+            for k, w in mem["more"].items():
+                x = w.take(None, end, mem.get("end", end - 60))
+                if x: r["also"][k] = x[1]
+            x = {k: w.steady(secs) for k, w in {**mem["watch"], **mem["more"]}.items()}
+            if "end" in mem: r["steady"] = {k: v for k, v in x.items() if v}   # the first record after a start covers no full minute
+            w = mem["more"]["line"]
+            if (not w.last or time.monotonic() - w.last[0] > 300) and now - mem.get("find", 0) > 600: mem["find"] = now; pool.submit(first_station, w)
         mem["end"] = end
     return r
 def faults(r):
@@ -200,16 +311,108 @@ def faults(r):
     if r.get("safe"):   # no internet is what safe mode is for
         f = {x for x in f if not x.startswith(("Internet ", "AdGuard DNS", "all DNS", "server's Tailscale", "server exit", "proton", "Proton"))}
     return f | {"app: " + a for a in r["apps_bad"]} | {"service: " + u for u in r["units_bad"]}
+def first_station(w):
+    """The first address after our router that answers a ping"""
+    for ip in re.findall(r"(?m)^\s*[2-5]\s+(\d+\.\d+\.\d+\.\d+)", run("traceroute", "-n", "-q", "1", "-w", "1", "-m", "5", "1.1.1.1")):
+        if ip != GW and " 0%" in run("ping", "-n", "-q", "-c2", "-i0.3", "-W1", ip): w.ip = ip; return
+# ---- the fine log ----
+def every(sec, fn, *a):
+    def loop():
+        while True:
+            t = time.monotonic()
+            try: fn(*a)
+            except Exception as e: put("error", at=fn.__name__, what=f"{type(e).__name__}: {e}"[:200])
+            w = max(1, sec - time.monotonic() + t); time.sleep(w)
+            if time.monotonic() - t > sec + 30: put("pause", at=fn.__name__, seconds=round(time.monotonic() - t))
+    threading.Thread(target=loop, daemon=True).start()
+class Minute:
+    """What the fine log saw since the record before, for that record: the worst of each. The pages and the assistant read only the records"""
+    def __init__(self): self.lock = threading.Lock(); self.clear()
+    def clear(self): self.use = {}; self.ask = []; self.slow = set()
+    def machine(self, o):
+        with self.lock:
+            u = self.use
+            for k, f in (("free_mb", min), ("swap_mb", max), ("wait", max)):
+                if o.get(k) is not None: u[k] = f(o[k], u.get(k, o[k]))
+            if o.get("net_mbit"): u["net"] = [max(x) for x in zip(o["net_mbit"], u.get("net", (0, 0)))]
+            for k, v in (o.get("drives") or {}).items(): k = roles().get(k, "usb"); d = u.setdefault("drives", {}); d[k] = [max(x) for x in zip(v, d.get(k, (0, 0, 0)))]
+    def take(self):
+        with self.lock:
+            q = {k: [sum(x.get(k) is None for x in self.ask), max((x[k] for x in self.ask if x.get(k) is not None), default=None)] for k in ("adguard", "direct")}   # failed, slowest ms
+            r = {**({"use": self.use} if self.use else {}), **({"lookups": {"asked": len(self.ask), **q}} if self.ask else {}), **({"slow": sorted(self.slow)} if self.slow else {})}; self.clear(); return r
+minute = Minute(); role = [0, {}]
+def roles():
+    """{sda: media, sdb: system}: they can swap at a restart"""
+    if not role[1] or time.time() - role[0] > 3600:
+        role[:] = [time.time(), {}]
+        for at, w in (("/srv/data", "media"), ("/", "system")):
+            src = run("findmnt", "-no", "SOURCE", at).strip().split("[")[0]
+            for l in run("lsblk", "-nrso", "NAME,TYPE", src).splitlines() if src else ():
+                if l.endswith(" disk"): role[1][l.split()[0]] = w
+    return role[1]
+def names(asked):
+    o = {}; j = [threading.Thread(target=lambda k, s: o.__setitem__(k, dns(s)), args=x) for x in (("adguard", OWN), ("direct", "1.1.1.1"))]
+    [x.start() for x in j]; [x.join() for x in j]; asked.append(o); put("dns", **o)
+    with minute.lock: minute.ask.append(o)
+old = {}
+def machine():
+    now = time.monotonic(); c = [int(x) for x in rd("/proc/stat").split("\n")[0].split()[1:9]]; m = dict(re.findall(r"(\w+):\s+(\d+)", rd("/proc/meminfo"))); d = {}; e = {}
+    for l in rd("/proc/diskstats").splitlines():
+        f = l.split()
+        if re.fullmatch(r"sd[a-z]|nvme\dn\d", f[2]): d[f[2]] = [int(f[5]) // 2, int(f[9]) // 2, int(f[12])]
+    for p in glob.glob("/sys/class/net/en*"):
+        n = lambda x: int(rd(f"{p}/statistics/{x}") or 0); e = {"bad": n("rx_errors") + n("tx_errors") + n("rx_dropped") + n("tx_dropped"), "down": n("rx_bytes"), "up": n("tx_bytes")}
+    o = {"free_mb": int(m["MemAvailable"]) // 1024, "swap_mb": (int(m["SwapTotal"]) - int(m["SwapFree"])) // 1024, "load": os.getloadavg()[0], "bad": e.get("bad")}
+    o["temp"] = next((int(rd(z + "/temp") or 0) // 1000 for z in glob.glob("/sys/class/thermal/thermal_zone*") if rd(z + "/type") == "x86_pkg_temp"), None)
+    if "t" in old:
+        s = now - old["t"]; a = [x - y for x, y in zip(c, old["c"])]; o["cpu"] = round(100 * (1 - (a[3] + a[4]) / max(1, sum(a)))); o["wait"] = round(100 * a[4] / max(1, sum(a)))
+        o["drives"] = {k: [round((v[0] - old["d"][k][0]) / 1024 / s, 1), round((v[1] - old["d"][k][1]) / 1024 / s, 1), min(100, round((v[2] - old["d"][k][2]) / 10 / s))] for k, v in d.items() if k in old["d"]}   # read MB/s, written MB/s, busy %
+        if e and old["e"]: o["net_mbit"] = [round((e[k] - old["e"][k]) * 8 / 1e6 / s, 1) for k in ("down", "up")]
+    old.update(t=now, c=c, d=d, e=e)
+    if o.get("cpu", 0) >= 50 or o["free_mb"] < 1000 or o.get("wait", 0) >= 25: o["top"] = [l.split(None, 2) for l in run("ps", "-eo", "pcpu,rss,comm", "--no-headers", "--sort=-pcpu").splitlines()[:5]]
+    put("machine", **o); minute.machine(o)
+def helper(p):
+    t = time.monotonic()
+    try:
+        with socket.socket(socket.AF_UNIX) as s: s.settimeout(5); s.connect(p); s.send(b"GET /health HTTP/1.0\r\nHost: goto\r\n\r\n"); return round((time.monotonic() - t) * 1000) if s.recv(20) else None
+    except OSError: return None
+def helpers():
+    """The hub's own programs. Only the slow and silent ones are written by name"""
+    o = {p.split("/")[2]: helper(p) for p in sorted(glob.glob("/run/home-*/api.sock"))}; s = {k: v for k, v in o.items() if v is None or v > 1500}; put("helpers", asked=len(o), slow=s)
+    with minute.lock: minute.slow |= set(s)
+def changed(k, d):
+    """Written when it changes, and once in every day's file"""
+    x = (d, time.strftime("%d"))
+    if x != old.get(k): old[k] = x; put(k, **d)
+def connection():
+    """What the server uses to reach home, whose address it has, and whether the hub answers there"""
+    try: d = json.loads(rd(E("DIAG_NET", "/run/home-net/state")) or "")
+    except ValueError: d = {"mode": "old"}
+    a = re.search(rf"inet {re.escape(OWN)}/\d+ .*?(\S+)$", run("ip", "-4", "addr", "show"), re.M); d["on"] = a and a[1]; d["address"] = ("router" if d.get("address", "none") == "none" else d["address"]) if a else "none"
+    try:
+        with socket.create_connection((OWN, 443), 2): d["hub"] = True
+    except OSError: d["hub"] = False
+    changed("connection", d)
+def ipv6(): changed("prefix", {"now": sorted({":".join(x.split(":")[:4]) for x in re.findall(r"inet6 (2[0-9a-f:]+)/64 scope global", run("ip", "-6", "addr", "show"))})})
+def changes():
+    """Follows cable, Wi-Fi and route changes as Linux reports them"""
+    p = subprocess.Popen(["ip", "monitor", "link", "route"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    for l in p.stdout:
+        if re.search(r"\b(en|wl)\w+", l) and not re.search(r"\bfd[0-9a-f]{2}:|veth|br-|docker|multicast|ff00", l): put("changes", what=" ".join(l.split())[:220])
+def fine(mem):
+    mem["more"] = {k: Watch(k, {"net2": "8.8.8.8", "net6": "2606:4700:4700::1111"}.get(k)) for k in MORE}; mem["asked"] = collections.deque(maxlen=3); put("start")
+    every(10, names, mem["asked"]); every(10, machine); every(30, helpers); every(30, ipv6); every(3, connection); every(5, changes)
 def snapshot(r, new):
     """Evidence from the moment a fault starts. System messages only; the DNS log is left out because it names sites."""
-    with open(f"{DIR}/snap-{time.strftime('%Y%m%d-%H%M%S')}.txt", "w") as f:
+    with open(f"{FINE}/snap-{time.strftime('%Y%m%d-%H%M%S')}.txt", "w") as f:
         f.write("New: " + ", ".join(sorted(new)) + "\n" + json.dumps(r) + "\n")
-        for c in (["ip", "-br", "addr"], ["ip", "route"], ["ip", "-4", "neigh", "show"], ["docker", "ps", "-a", "--format", "{{.Names}} {{.Status}}"], ["docker", "logs", "--since", "3m", "--tail", "60", "proton-vpn"],
+        for c in (["ip", "-br", "link"], ["ip", "-br", "addr"], ["ip", "route"], ["ip", "-6", "route"], ["traceroute", "-n", "-q", "1", "-w", "1", "-m", "6", "1.1.1.1"], ["ps", "-eo", "pcpu,rss,comm", "--sort=-pcpu"], ["ip", "-4", "neigh", "show"], ["docker", "ps", "-a", "--format", "{{.Names}} {{.Status}}"], ["docker", "logs", "--since", "3m", "--tail", "60", "proton-vpn"],
                   ["journalctl", "--since", "-4min", "--no-pager", "-n", "250", "-o", "short", "-k"], ["journalctl", "--since", "-4min", "--no-pager", "-n", "150", "-o", "short", "-u", "home-net", "-u", "home-map", "-u", "home-vpn", "-u", "docker"]):
-            f.write("\n$ " + " ".join(c) + "\n" + run(*c, t=20))
-    for old in sorted(glob.glob(DIR + "/snap-*.txt"))[:-80]: os.remove(old)
+            f.write("\n$ " + " ".join(c) + "\n" + "\n".join(run(*c, t=20).splitlines()[:300]) + "\n")
+    for old in sorted(glob.glob(FINE + "/snap-*.txt"))[:-80]: os.remove(old)
 def loop():
-    os.umask(0o027); pool = cf.ThreadPoolExecutor(16); mem = {"watch": {k: Watch(k, {"router": GW, "internet": "1.1.1.1"}.get(k)) for k in NAMES}}; before = set(); snapped = {}
+    os.umask(0o027); pool = cf.ThreadPoolExecutor(16); os.makedirs(FINE, mode=0o700, exist_ok=True); mem = {"watch": {k: Watch(k, {"router": GW, "internet": "1.1.1.1"}.get(k)) for k in NAMES}, "busy": Busy()}; before = set(); mem["busy"].start(); fine(mem)
+    threading.Thread(target=share, args=(mem["watch"],), daemon=True).start()
     while True:
         t0 = time.monotonic()
         try:
@@ -218,7 +421,7 @@ def loop():
             new = {x for x in f - before if time.time() - snapped.get(x, 0) > 1800 and not x.endswith("slow")}
             if new: snapshot(r, new); snapped.update({x: time.time() for x in new}); print("Fault:", ", ".join(sorted(new)), flush=True)
             before = f
-            for old in sorted(glob.glob(DIR + "/20*.jsonl") + glob.glob(DIR + "/snap-*.txt")):   # 7 full days and today
+            for old in sorted(glob.glob(DIR + "/20*.jsonl") + glob.glob(FINE + "/*.*")):   # 7 full days and today
                 if time.time() - os.path.getmtime(old) > 7 * 86400: os.remove(old)
         except Exception as e: print("check failed:", type(e).__name__, e, flush=True)
         time.sleep(max(5, 60 - (time.monotonic() - t0)))
@@ -236,7 +439,7 @@ def report(hours):
     for i, r in enumerate(R):
         for f in r["faults"]:
             e = ev.setdefault(f, [])
-            if e and r["t"] - e[-1][1] <= 400 and (f in R[i - 1]["faults"] or "DNS" in f or "VPN" in f): e[-1][1] = r["t"]; e[-1][2].add(r["link"]["use"] or "none")
+            if e and r["t"] - e[-1][1] <= 400 and (f in R[i - 1]["faults"] or "VPN" in f): e[-1][1] = r["t"]; e[-1][2].add(r["link"]["use"] or "none")
             else: e.append([r["t"], r["t"], {r["link"]["use"] or "none"}])
     print("FAULTS" if ev else "FAULTS: none")
     for f, e in sorted(ev.items(), key=lambda x: -sum(b - a + 60 for a, b, _ in x[1])):
@@ -266,8 +469,104 @@ def report(hours):
     print(f"\nSERVER  hottest {max((r['temp'] or 0) for r in R)} C, highest load {max(r['load'] for r in R):.1f}, least free memory {min(r['mem_free_mb'] for r in R)} MB")
     s = next((r["smart"] for r in reversed(R) if r.get("smart")), None)
     for k, v in (s or {}).items(): print(f"      {k}: health {'passed' if v['ok'] else 'FAILED' if v['ok'] is False else 'unknown'}, {v['temp']} C, bad sectors {v['moved'] if v['moved'] is not None else 'n/a'}" + (f", {v['life']}% life left" if v["life"] is not None else ""))
-    sn = [p for p in sorted(glob.glob(DIR + "/snap-*.txt")) if os.path.getmtime(p) >= since]
-    print(f"\n{len(sn)} snapshot(s) in {DIR}" + ("".join("\n      " + os.path.basename(p) + "  " + open(p).readline().strip()[5:120] for p in sn[-12:])))
+    sn = [p for p in sorted(glob.glob(FINE + "/snap-*.txt")) if os.path.getmtime(p) >= since]
+    print(f"\n{len(sn)} snapshot(s) in {FINE}" + ("".join("\n      " + os.path.basename(p) + "  " + open(p).readline().strip()[5:120] for p in sn[-12:])))
+# ---- everything in detail ----
+ALL = {**NAMES, **MORE}
+def clock(t, sec=True): return time.strftime("%a %d %b %H:%M:%S" if sec else "%a %d %b %H:%M", time.localtime(t))
+def blame(w):
+    w = set(w); net = {"internet", "net2"} <= w
+    if "router" in w and net and len(w & (own := set(DEV) - {"printer"})) >= max(1, len(own) - 1): return "the server itself was cut off (its cable, its Deco, or the server's connection)"
+    if "router" in w and net: return "the router, or the way to it"
+    if "line" in w and net: return "the line to the provider: our router answered, the provider's first station didn't"
+    if net: return "the internet: our router answered. The provider's line or further away"
+    if w == {"net6"}: return "only IPv6; normal internet worked"
+    if w & {"internet", "net2", "line"} and not w & {"router"}: return "one address on the internet; the rest worked"
+    return "only " + ", ".join(ALL.get(x, x) for x in sorted(w))
+def spans(l, bad, gap=35):
+    out = []
+    for d in l:
+        if bad(d):
+            if out and d["t"] - out[-1][1] <= gap: out[-1][1] = d["t"]; out[-1][2] += 1
+            else: out.append([d["t"], d["t"], 1])
+    return out
+def details(hours):
+    since = time.time() - hours * 3600; F = collections.defaultdict(list); before = {}; R = []; ends = []; ids = {v + " not answering": k for k, v in NAMES.items()}
+    for p in sorted(glob.glob(FINE + "/fine-*.jsonl")):
+        for l in open(p):
+            try: d = json.loads(l); k = d.pop("k")
+            except (ValueError, KeyError): continue
+            if d["t"] >= since: F[k].append(d)
+            elif k in ("connection", "prefix"): before[k] = {**d, "t": since}
+    for k, d in before.items(): F[k].insert(0, d)
+    for p in sorted(glob.glob(DIR + "/20*.jsonl")):
+        for l in open(p):
+            try: r = json.loads(l)
+            except ValueError: continue
+            if r["t"] >= since: R.append(r)
+    if not R: return print("Nothing logged in that time")
+    first = R[0]["t"]; last = R[-1]["t"]; now = time.time(); mc, dn, hp = F["machine"], F["dns"], F["helpers"]
+    seen = {}   # a break goes on through several records with the same start
+    for r in R:
+        for k, l in [(ids.get(n, n), l) for n, l in (r.get("brk") or {}).items()] + list((r.get("also") or {}).items()):
+            for a, b in l: seen[k, a] = max(b, seen.get((k, a), 0))
+    ends = [{"who": k, "since": a, "until": b} for (k, a), b in seen.items()] + F["away"]
+    print(f"IN DETAIL  {clock(first)} to {clock(last)}   (fine log {sum(os.path.getsize(p) for p in glob.glob(FINE + '/fine-*')) / 1e6:.1f} MB)")
+    ev = []
+    for x in sorted(ends, key=lambda x: x["since"]):
+        if ev and x["since"] <= ev[-1]["to"] + 5 and x["since"] - ev[-1]["from"] < 20: e = ev[-1]; e["to"] = max(e["to"], x["until"]); e["who"][x["who"]] = max(e["who"].get(x["who"], 0), x["until"] - x["since"])
+        else: ev.append({"from": x["since"], "to": x["until"], "who": {x["who"]: x["until"] - x["since"]}})
+    print(f"\nBREAKS (nothing came back for more than 5 seconds): {len(ev) or 'none'}")
+    for e in ev[-60:]:
+        print(f"  {clock(e['from'])}, {round(e['to'] - e['from'])} s: {blame(e['who'])}")
+        if len(e["who"]) > 1: print("      " + ", ".join(f"{ALL.get(k, k)} {round(v)} s" for k, v in e["who"].items()))
+    cb = [l for l in run("journalctl", "-k", "--since", f"@{int(first)}", "-g", "carrier (on|off)$", "-o", "short", "--no-pager", t=30).splitlines() if "carrier" in l]
+    print(f"\nCABLE  {len(cb)} signal change(s), {len(F['changes'])} change(s) of routes and links" + "".join("\n  " + x[:15] + (": no signal" if x.endswith("off") else ": signal") for x in cb[-20:]))
+    if mc: print(f"  bad or dropped packets: {max(0, (mc[-1].get('bad') or 0) - (mc[0].get('bad') or 0))}")
+    cn = F["connection"]
+    if cn:   # the setup of 27 Dec 2026 that keeps the hub working at home while the router is off
+        def lasted(bad):
+            o = []; a = None
+            for x in cn + [{"t": last, "end": 1}]:
+                b = not x.get("end") and bad(x)
+                if b and a is None: a = x["t"]
+                elif not b and a is not None: o.append((a, x["t"])); a = None
+            return o
+        say = lambda l: "".join(f"\n      {clock(a)} to {clock(b)[-8:]} ({round(b - a)} s)" for a, b in l[-15:])
+        print(f"\nSERVER'S CONNECTION  setup now: {cn[-1].get('mode')}, on {cn[-1].get('on')}")
+        for t, f in (("router didn't answer, cable kept", lambda x: x.get("router") is False and x.get("use") == "cable" and x.get("others", 0) >= 2), ("used Wi-Fi", lambda x: x.get("use") == "wifi" or str(x.get("on") or "").startswith("wl")), ("had no usual address (hub unreachable at home)", lambda x: x["address"] == "none"), ("address set by the server itself", lambda x: x["address"] == "own"), ("had its address but the hub didn't answer", lambda x: x["address"] != "none" and not x["hub"])):
+            l = lasted(f); print(f"  {t}: {len(l) or 'never'}" + (" time(s)" + say(l) if l else ""))
+        m = [l for l in run("journalctl", "-t", "home-net", "--since", f"@{int(first)}", "-o", "short", "--no-pager", t=30).splitlines() if "home-net" in l]
+        if m: print("  what it wrote:" + "".join("\n      " + re.sub(r" \S+ home-net\[\d+\]", "", x)[:170] for x in m[-20:]))
+    px = F["prefix"]; print(f"IPv6 ADDRESS RANGE  changed {max(0, len(px) - 1)} time(s)" + "".join(f"\n  {clock(x['t'])}: {', '.join(x['now']) or 'none'}" for x in px[1:][-10:]))
+    print("\nPINGS                      lost   average     worst   worst minute")
+    for k in ALL:
+        v = [(r["t"], r["steady"][k]) for r in R if (r.get("steady") or {}).get(k)]
+        if not v: continue
+        av = [x[1] for _, x in v if x[1] is not None]; w = max(v, key=lambda x: x[1][2] or 0)
+        print(f"  {ALL.get(k, k):24}{100 * sum(x[0] for _, x in v) / (30 * len(v)):5.1f}%  {sum(av) / len(av) if av else 0:5.0f} ms  {w[1][2] or 0:6.0f} ms   {clock(w[0], False)}")
+    for k, n in (("adguard", "through the ad blocker"), ("direct", "directly")):
+        v = sorted(d[k] for d in dn if d.get(k) is not None); s = spans(dn, lambda d: d.get(k) is None)
+        if dn: print(f"\nNAME LOOKUPS {n}: {sum(x[2] for x in s)} of {len(dn)} failed" + (f", usually {v[len(v) // 2]} ms, slowest {v[-1]} ms" if v else "") + "".join(f"\n  {clock(a)} to {clock(b)[-8:]}: {x} failed" for a, b, x in s[-15:]))
+    if mc:
+        hi = lambda k: max(mc, key=lambda m: m.get(k) or 0); lo = min(mc, key=lambda m: m["free_mb"])
+        print(f"\nSERVER  busiest {hi('cpu').get('cpu', 0)}% at {clock(hi('cpu')['t'], False)}; hottest {hi('temp')['temp']} °C at {clock(hi('temp')['t'], False)}; least free memory {lo['free_mb']} MB at {clock(lo['t'], False)}; most swap {hi('swap_mb')['swap_mb']} MB")
+        for a, b, n in [s for s in spans(mc, lambda m: m.get("cpu", 0) >= 50 or m.get("wait", 0) >= 25 or m["free_mb"] < 1000) if s[2] > 2][-15:]:
+            top = collections.Counter(x[2] for m in mc if a <= m["t"] <= b for x in m.get("top", [])[:2]); print(f"  busy {clock(a)} to {clock(b)[-8:]}: " + ", ".join(k for k, _ in top.most_common(3)))
+        for k in sorted({k for m in mc for k in m.get("drives", {})}):
+            s = [s for s in spans(mc, lambda m: m.get("drives", {}).get(k, [0, 0, 0])[2] >= 60) if s[2] > 2]
+            if s: print(f"  drive {k} working hard: " + ", ".join(f"{clock(a)[-8:]}-{clock(b)[-8:]}" for a, b, _ in s[-8:]))
+    
+    for k in dict.fromkeys(k for d in hp for k in d["slow"]):
+        s = spans(hp, lambda d: k in d["slow"], 95); print(f"\nHUB HELPER {k} slow or not answering: " + ", ".join(f"{clock(a)} ({n} times)" for a, _, n in s[-10:]))
+    if hp and not any(d["slow"] for d in hp): print("\nHUB HELPERS  always answered")
+    skip = re.compile(r"expired route|^$|automatic HTTPS|server running|\bINF\b|\"level\":\"info\""); n = collections.Counter(); at = {}
+    for l in run("journalctl", "--since", f"@{int(first)}", "-p", "warning", "-o", "json", "--no-pager", "--output-fields=SYSLOG_IDENTIFIER,MESSAGE,CONTAINER_NAME", t=60).splitlines():
+        d = json.loads(l); m = d.get("MESSAGE")
+        if isinstance(m, str) and not skip.search(m): k = f"{d.get('CONTAINER_NAME') or d.get('SYSLOG_IDENTIFIER')}: " + re.sub(r"[0-9a-f:.]*\d[0-9a-f:.]*", "#", m)[:150]; n[k] += 1; at[k] = int(d["__REALTIME_TIMESTAMP"]) / 1e6
+    print(f"\nWARNINGS IN THE SYSTEM LOG: {len(n) or 'none'}" + "".join(f"\n  {c}x, last {clock(at[k], False)[-5:]}  {k}" for k, c in n.most_common(20)))
+    for x in F["pause"]: print(f"\nThe logger stood still for {x['seconds']} s before {clock(x['t'])}")
+    if F["error"]: x = F["error"][-1]; print(f"\nThe logger itself had {len(F['error'])} error(s), such as: {x['at']}: {x['what']}")
 if __name__ == "__main__":
     c = sys.argv[1] if len(sys.argv) > 1 else "report"
     if c == "run": loop()
@@ -276,5 +575,6 @@ if __name__ == "__main__":
         m = float(sys.argv[2]) if len(sys.argv) > 2 else 30
         if m > 0: open(WORK, "w").write(str(time.time() + m * 60)); print(f"Planned work until {time.strftime('%H:%M', time.localtime(time.time() + m * 60))}. Faults until then are marked and not counted.")
         else: os.path.exists(WORK) and os.unlink(WORK); print("Planned work is over")
+    elif c == "details": details(float(sys.argv[2]) if len(sys.argv) > 2 else 24)
     elif c == "report": report(float(sys.argv[2]) if len(sys.argv) > 2 else 24)
     else: sys.exit(__doc__)

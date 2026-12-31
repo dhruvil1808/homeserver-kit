@@ -173,8 +173,12 @@ def take(p):
         with c2: w and c2.execute(f"update tests set {','.join(k + '=?' for k in w)} where t=? and dq is null", (*w.values(), t))
         c2.close()
     newest(); print(len(rows()) - n, "results taken over,", len(rows()), "in all")
+def asked(*_):
+    """The owner pressed Yes in the Telegram group (home-fix speedtest)"""
+    if not os.path.exists(SAFE) and busy.acquire(blocking=False): began[0] = time.time(); threading.Thread(target=test, daemon=True).start()
 if __name__ == "__main__":
     os.umask(0o077); upgrade()
     if sys.argv[1:2] == ["import"]: sys.exit(take(sys.argv[2]))
     if os.path.exists(SOCK): os.unlink(SOCK)
+    import signal; signal.signal(signal.SIGUSR1, asked)
     newest(); threading.Thread(target=clock, daemon=True).start(); Srv(SOCK, H).serve_forever()

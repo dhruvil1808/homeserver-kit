@@ -8,3 +8,8 @@ services:
     environment: { CREDENTIALS_DIRECTORY: /run/camera-secrets }   # passwords: see /usr/local/sbin/camera-secrets
     volumes: ["./go2rtc.yaml:/config/go2rtc.yaml:ro", "./camera.sh:/config/camera.sh:ro", "/run/home-map:/run/home-map:ro", "/run/camera-secrets/go2rtc:/run/camera-secrets:ro"]
     mem_limit: 512m
+    # locked in: nothing on its disk can be changed, and none of root's powers
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

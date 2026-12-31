@@ -8,12 +8,13 @@
   home-notify morning         today's 08:00 summary, printed only; "morning send" sends it now, without sound
   home-notify send TITLE       sends one message to the family group; the text comes from standard input
   home-notify restart PLAN     tells the group about a coming restart, with buttons (used by restart-if-needed)
+  home-notify name NAME        gives the assistant a name (more words: the same name in other scripts); "name off" takes it away
   home-notify test             a test message
 Settings: /var/lib/home-notify/telegram.json (the bot's key and the group). Administrator only.
 The words of a reminder pass through Telegram. Its details and gift ideas stay on the board.
 The bot only calls out; nothing is opened to the internet. In the family group it obeys the buttons, answers /help and the commands in WORDS and welcomes new
-members. People in that group can also ask for help in a chat of their own with the bot. Everything else, and everyone else, is ignored."""
-import datetime as dt, getpass, glob, html, http.client, json, os, re, shutil, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
+members. A question to the bot (/ask, its name, or a reply to it) goes to the assistant, home-ask, if that is installed. People in that group can also ask for help in a chat of their own with the bot. Everything else, and everyone else, is ignored."""
+import datetime as dt, difflib, functools, getpass, glob, html, http.client, json, os, re, shutil, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 E = os.environ.get; STATE = E("NOTIFY_STATE", "/var/lib/home-notify/sent.json"); BOARD = E("NOTIFY_BOARD", "/run/home-extras/api.sock")
 DIAG = E("NOTIFY_DIAG", "/var/log/home-diag"); SITE = E("NOTIFY_SITE", "/opt/apps/goto/site"); RESTART = E("NOTIFY_RESTART", "/var/lib/home-restart/last.json"); SAFE = "/run/homesafe"
 TG = E("NOTIFY_TG", "/var/lib/home-notify/telegram.json"); API = E("NOTIFY_API", "https://api.telegram.org")
@@ -31,8 +32,47 @@ def write(p, d):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with os.fdopen(os.open(p + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(d, f); f.flush(); os.fsync(f.fileno())
     os.replace(p + ".new", p)
+def rich(text):
+    """Our messages (HTML lines) as a Telegram rich message, which has sizes: a large title, normal details, small notes. A title is a first line in bold after its icon, a note a line in italics"""
+    out = []; kind = None; fold = re.search(r"<blockquote expandable>(?:<b>(.*?)</b>\n)?(.*?)</blockquote>", text, re.S)
+    if fold: return rich(text[:fold.start()]) + f"<details><summary>{fold[1] or 'More'}</summary>{rich(chr(10) + fold[2])}</details>" + rich("\n" + text[fold.end():])
+    for i, l in enumerate(text.split("\n")):
+        p = re.match(r"\u2022 |(\d+)\. ", l); new = ("ol" if p[1] else "ul") if p else None
+        if kind and new != kind: out.append(f"</{kind}>")
+        if new and new != kind: out.append(f"<{new}>")
+        kind = new
+        if p: out.append(f"<li>{l[p.end():]}</li>")
+        elif i == 0 and (h := re.fullmatch(r"([^<]{0,8})<b>(.*)</b>", l)): out.append(f"<h3>{h[1]}{h[2]}</h3>")
+        elif h := re.fullmatch(r"<b>([^<]*)</b>", l): out.append(f"<h5>{h[1]}</h5>")
+        elif h := re.fullmatch(r"<i>(.*)</i>", l): out.append(f"<footer>{h[1]}</footer>")
+        elif l.strip(): out.append(f"<p>{l}</p>")
+    return "".join(out) + (f"</{kind}>" if kind else "")
+def back(blocks):
+    """The other way: a rich message, as Telegram gives it, as our HTML lines"""
+    def words(t): return esc(t) if isinstance(t, str) else "".join(map(words, t)) if isinstance(t, list) else (lambda x: {"bold": f"<b>{x}</b>", "italic": f"<i>{x}</i>"}.get(t.get("type"), x))(words(t.get("text", ""))) if isinstance(t, dict) else ""
+    out = []
+    for b in blocks:
+        k = b.get("type"); t = words(b.get("text", ""))
+        if k == "heading": out.append(f"<b>{t}</b>")
+        elif k == "footer": out.append(f"<i>{t}</i>")
+        elif k == "list": out += [(f"{x['value']}. " if x.get("value") else "\u2022 ") + " ".join(back(x.get("blocks", []))) for x in b.get("items", [])]
+        elif k == "details": out.append(f"<blockquote expandable><b>{words(b.get('summary', ''))}</b>\n" + "\n".join(back(b.get("blocks", []))) + "</blockquote>")
+        elif t: out.append(t)
+    return out
+def read(m):
+    """A rich message has no text of its own: gives it one, and our HTML, for the buttons and replies"""
+    for x in (m, (m or {}).get("reply_to_message")):
+        if x and x.get("rich_message") and not x.get("text"): x["html"] = "\n".join(back(x["rich_message"].get("blocks", []))); x["text"] = html.unescape(re.sub(r"<[^>]+>", "", x["html"]))
+    return m
+def lines(m): return m.get("html") or esc(m.get("text", ""))
 def tg(method, token=None, wait=20, **k):
     """One call to Telegram. Errors never contain the key."""
+    if method in ("sendMessage", "editMessageText") and k.get("parse_mode") == "HTML":
+        r = {x: v for x, v in k.items() if x not in ("text", "parse_mode", "link_preview_options")}
+        try: return tg("sendRichMessage" if method == "sendMessage" else method, token, wait, **r, rich_message={"html": rich(k["text"]), **({"skip_entity_detection": True} if NOTE in k["text"] else {})})   # nothing the AI writes becomes a link
+        except Refused as e:
+            if not re.match(r"Telegram: 40[04] ", str(e)) or "not modified" in str(e): raise
+            print("Telegram doesn't take the message with sizes, sent without", flush=True)
     token = token or (load(TG) or {}).get("token", "")
     try:
         with urllib.request.urlopen(urllib.request.Request(f"{API}/bot{token}/{method}", json.dumps(k).encode(), {"Content-Type": "application/json"}), timeout=wait) as r: return json.loads(r.read())["result"]
@@ -48,10 +88,14 @@ def keys(items, undo=False):
     """A button for each (id, name)"""
     return {"inline_keyboard": [[{"text": ("Undo" if undo else "\u2713 Done") + (": " + t[:30] if len(items) > 1 else ""), "callback_data": ("u|" if undo else "d|") + i}] for i, t in items]}
 esc = lambda t: html.escape(str(t), quote=False)
+def point(l):
+    """One detail: a plain bullet without its own icon. Numbered steps stay as they are"""
+    return l if not l or re.match(r"\d+\. |\u2022 ", l) else "\u2022 " + re.sub("^[\u2139\u2190-\u2bff\U0001f000-\U0001faff\ufe0f\u200d]+\\s+", "", l)
+def sentences(t): return [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", t.strip()) if s]
 def card(icon, title, lines=(), below=(), fold=False):
-    """One look for every message: a bold title, details in a quote box, plain lines under it. Lines are HTML already"""
-    q = "\n".join(lines); b = "\n".join(below)
-    return f"{icon} <b>{esc(title)}</b>" + (f"\n<blockquote{' expandable' if fold else ''}>{q}</blockquote>" if q else "") + ("\n" + b if b else "")
+    """One look for every message: a bold title, details as bullets, plain lines under them. Lines are HTML already"""
+    q = "\n".join(point(l) for l in lines); b = "\n".join(below)
+    return f"{icon} <b>{esc(title)}</b>" + (("\n<blockquote expandable>" + q + "</blockquote>" if fold else "\n" + q) if q else "") + ("\n" + b if b else "")
 def night(): return not "07:00" <= time.strftime("%H:%M") < "22:00"
 def send(text, quiet=False, buttons=()):
     """To the family group, the only place messages go"""
@@ -92,9 +136,12 @@ def undo_over(chat, mid, i):
 def pressed(q):
     """Someone pressed a button: Done or Undo under a reminder, or one about a restart"""
     c = load(TG) or {}; m = q.get("message") or {}; what, _, i = str(q.get("data", "")).partition("|"); say = lambda t: tg("answerCallbackQuery", callback_query_id=q["id"], text=t)
-    if (m.get("chat") or {}).get("type") == "private" and what in ("h", "hh", "hb", "hs"):
+    if (m.get("chat") or {}).get("type") == "private" and what in ("h", "hh", "hb", "hs", "ay", "an", "jy", "jn"):
         if not member((q.get("from") or {}).get("id")): return say("Not allowed")
-    elif (m.get("chat") or {}).get("id") != c.get("family") or what not in ("d", "u", "rh", "rt", "rc", "hh", "hb", "hs", "h"): return say("Not allowed")
+    elif (m.get("chat") or {}).get("id") != c.get("family") or what not in ("ay", "an", "jy", "jn", "d", "u", "rh", "rt", "rc", "gi", "go", "gw", "gu", "hh", "hb", "hs", "h"): return say("Not allowed")
+    if what[0] == "j": return job_pressed(q, what, i, say)
+    if what[0] == "g": return game_pressed(q, what, i, say)
+    if what[0] == "a": return ask_pressed(q, what, i, say)
     if what[0] == "r": return restart_pressed(q, c, what, i, say)
     if what[0] == "h":
         p = i if what == "h" else what[1]; return turn(q, p, say) if p in GUIDE or p in FIX or p in ("fix", "limits") else say("That page is gone")
@@ -102,7 +149,7 @@ def pressed(q):
     if not b: return say("It isn\u2019t on the board any more")
     chat, mid = c["family"], m["message_id"]
     with hold:
-        rows = shown.setdefault(mid, (m.get("reply_markup") or {}).get("inline_keyboard", []))
+        read(m); rows = shown.setdefault(mid, (m.get("reply_markup") or {}).get("inline_keyboard", []))
         while len(shown) > 200: del shown[next(iter(shown))]
         if what == "u" and "done" in b and time.time() - b["done"] > UNDO + 5: undo_over(chat, mid, i); return say("Too late to undo here. You can still do it on the board.")
         if ("done" in b) != (what == "d"):
@@ -113,15 +160,15 @@ def pressed(q):
         # the buttons are rebuilt from the ones there, so other reminders in the same message keep theirs
         many = any(": " in x[0]["text"] for x in rows); new = {"text": ("Undo" if what == "d" else "\u2713 Done") + (": " + b["text"][:30] if many else ""), "callback_data": ("u|" if what == "d" else "d|") + i}
         rows = shown[mid] = [[new] if x[0].get("callback_data", "")[2:] == i else x for x in rows]
-        mark = f"\u2705 {b['text']}: done by "; lines = [l for l in m.get("text", "").split("\n") if not l.startswith(mark)]
-        if what == "d": lines.append(mark + who)
-        try: tg("editMessageText", chat_id=chat, message_id=mid, text="\n".join(lines), entities=m.get("entities", []), reply_markup={"inline_keyboard": rows})   # what is added is at the end, so the bold parts stay where they are
+        mark = f"\u2705 {esc(b['text'])}: done by "; left = [l for l in lines(m).split("\n") if not l.startswith(mark)]
+        if what == "d": left.append(mark + esc(who))
+        try: tg("editMessageText", chat_id=chat, message_id=mid, text="\n".join(left), parse_mode="HTML", reply_markup={"inline_keyboard": rows})
         except Refused: pass   # pressed twice: nothing to change
     if what == "d": t = threading.Timer(UNDO, undo_over, (chat, mid, i)); t.daemon = True; t.start()
 # ---- a welcome for new members, and the help pages ----
 GUIDE = {
  "h": ("\U0001F44B", "What do you want to know?", ["\U0001F916 <b>The bot</b>: the messages in this group and their buttons", "\U0001F3E0 <b>The server</b>: movies, photos, the family board and more, with links", "\U0001F527 <b>Fix a problem</b>: answers for common problems", "\u2139\ufe0f <b>Shortcomings</b>: what the server can\u2019t do"], []),
- "b": ("\U0001F916", "What the bot does", ["\u23F0 <b>Reminders</b> from the family board, at their time. Press Done to tick one off; Undo works for a minute.", "\U0001F382 <b>Birthdays</b>, the evening before.", "\u2600\ufe0f <b>A summary at 08:00</b>: weather, air quality and today\u2019s plans.", "\U0001F6A8 <b>Alerts</b>: power cut, internet, camera, drives, backups, new sign-ins, rain on the way.", "\U0001F37F <b>New movies and shows</b>, when they are added.", "\U0001F504 <b>Server restarts</b>, 30 minutes before. Anyone here can postpone or cancel with the buttons.", "\U0001F49A <b>A health message</b> every Sunday at 09:00."], ["It doesn\u2019t answer chat messages, only commands: type / to see them.", "<i>Messages can come late or not at all. Don\u2019t rely on them for medicine, safety or emergencies.</i>"]),
+ "b": ("\U0001F916", "What the bot does", ["\u23F0 <b>Reminders</b> from the family board, at their time. Press Done to tick one off; Undo works for a minute.", "\U0001F382 <b>Birthdays</b>, the evening before.", "\u2600\ufe0f <b>A summary at 08:00</b>: weather, air quality and today\u2019s plans.", *(["\U0001F4AC <b>Questions</b>: start with \u201cServer\u201d, such as \u201cServer, is the internet slow?\u201d, or write /ask and your question. Forgot it? Reply \u201cServer\u201d to your message. In your own chat with the bot you don\u2019t need \u201cServer\u201d, and nobody reads along. It can also tell the weather, set, move and cancel reminders, fill lists, note movie wishes, remember where things are, hold votes, plan a movie night or a game night, print a file you send, and scan. An AI from OpenAI answers and can be wrong. /usage shows how much is left of its limits. Don\u2019t send it anything private.", *(["\U0001F3A4 <b>Voice messages</b>, up to a minute: begin with \u201cServer\u201d. The server at home turns them into text; recordings aren\u2019t kept."] if os.path.exists("/run/home-voice/api.sock") else [])] if os.path.exists("/run/home-ask/door.sock") else []), "\U0001F6A8 <b>Alerts</b>: power cut, internet, camera, drives, backups, new sign-ins, rain on the way.", "\U0001F37F <b>New movies and shows</b>, when they are added.", "\U0001F504 <b>Server restarts</b>, 30 minutes before. Anyone here can postpone or cancel with the buttons.", "\U0001F49A <b>A health message</b> every Sunday at 09:00."], ["Type / to see the commands.", "<i>Messages can come late or not at all. Don\u2019t rely on them for medicine, safety or emergencies.</i>"]),
  "s": ("\U0001F3E0", "What the server does", ["\U0001F4CB <b>goto/board</b>: the family board. Add reminders and birthdays here.", "\U0001F3AC <b>goto/movies</b>: movies and shows", "\U0001F5BC <b>goto/photos</b>: the family\u2019s photos", "\U0001F4F7 <b>goto/cameras</b>: the camera, with a password", "\U0001F4F6 <b>goto/network</b>: is everything at home connected?", "\U0001F4C8 <b>goto/uptime</b>: what works, and what went wrong", "\u26A1 <b>goto/speedtest</b>: the internet\u2019s speed", "\U0001F6E1 It also blocks ads for the whole home and makes a backup of itself every night."], ["Press a button to open a page. It works on the home Wi-Fi; away from home it needs Tailscale, so ask the family."])}
 ASK = "<i>General advice. If it doesn\u2019t help or you aren\u2019t sure, ask the person who looks after the server before you unplug or reset anything.</i>"
 FIX = {   # button, title, steps, a warning of its own
@@ -185,8 +232,296 @@ def guide(page, private=False):
         name, title, steps, warn = FIX[page]
         return card(name.split(" ")[0], title, [f"{i}. {t}" for i, t in enumerate(steps, 1)], (["\u26a0\ufe0f <b>" + warn + "</b>"] if warn else []) + [ASK]), {"inline_keyboard": [[{"text": "\u2039 Other problems", "callback_data": "h|fix"}]]}
     if page == "limits": return card("\u2139\ufe0f", "Known shortcomings", LIMITS, ["<i>This is a home project, not a professional service. Don\u2019t rely on it for safety, medicine or emergencies.</i>"]), {"inline_keyboard": [BACK]}
-    u = page == "s" and address(); return card(*GUIDE[page]), {"inline_keyboard": pairs([{"text": t, "url": f"{u}/{p}"} for t, p in OPEN] if u else []) + [BACK]}
+    u = page == "s" and address(); text = card(*GUIDE[page]); text = text.replace("with \u201cServer\u201d", f"with \u201c{esc(own_names()[0])}\u201d or \u201cServer\u201d") if own_names() else text; return text, {"inline_keyboard": pairs([{"text": t, "url": f"{u}/{p}"} for t, p in OPEN] if u else []) + [BACK]}
 def post(text, k, chat=None): tg("sendMessage", chat_id=chat or (load(TG) or {}).get("family"), text=text, parse_mode="HTML", reply_markup=k, link_preview_options={"is_disabled": True}, disable_notification=True)
+# ---- questions for the assistant (home-ask decides what it may see and do; this only carries the words) ----
+ASKS = E("NOTIFY_ASK", "/run/home-ask/door.sock"); answers = {}   # the assistant's own messages, so a reply to one is a question too
+def ask_post(path, d, wait=200):
+    c = Unix("goto"); c.at = ASKS; c.wait = wait
+    try: c.request("POST", path, json.dumps(d), {"Content-Type": "application/json"}); r = c.getresponse(); return json.loads(r.read())
+    finally: c.close()
+NAMES = E("NOTIFY_NAMES", "/var/lib/home-notify/names.json")
+def name_of(q):
+    """What the person asked to be called, or the first name in Telegram"""
+    own = (load(NAMES) or {}).get(str((q.get("from") or {}).get("id")))
+    if own: return own
+    t = re.sub(r"[^\w .'-]", "", str((q.get("from") or {}).get("first_name", "")))[:30].strip(); return t if re.search(r"\w", t) else "someone"
+HI = r"(?:hey|hii?|hello|ok|okay|dear|namaste|namaskar|good (?:morning|afternoon|evening|night)|\u0928\u092e\u0938\u094d\u0924\u0947|\u0aa8\u0aae\u0ab8\u0acd\u0aa4\u0ac7)"; GAP = r"[\s,:;.!?\u0964\u2026\u2013\u2014-]"
+IT = r"(?:(?:home\s?)?server|bot|\u0938\u0930\u094d\u0935\u0930|\u0938\u0930\u0935\u0930|\u0ab8\u0ab0\u0acd\u0ab5\u0ab0)"
+BOTNAME = E("NOTIFY_BOTNAME", "/var/lib/home-notify/bot.json")   # the assistant's own name: {name, also: the same in other scripts, before: what Telegram showed}
+def own_names(): b = load(BOTNAME) or {}; return tuple([b["name"], *b.get("also", [])]) if b.get("name") else ()
+@functools.lru_cache(8)
+def speech(names):
+    """The patterns for the words it listens to: at the start, at the end after a comma, at the end without one"""
+    it = IT[:-1] + "".join("|" + re.escape(x) for x in names) + ")"
+    return (re.compile(rf"[^\w/]{{0,8}}(?:{HI}[\s,!.]+)?(?:{it}(?={GAP}|$)|(?:sever|servr|srever|sarver|servar)(?=[,:?!])){GAP}*", re.I),   # "Server, is the internet slow?". Telegram only passes these on when the bot may read the group
+        re.compile(rf"(.*\S)\s*,\s*{it}([\s?!.\u0964]*)", re.I | re.S),   # "Is the internet slow, server?"
+        re.compile(rf"(.*\S)\s+{it}([\s?!.\u0964]*)", re.I | re.S))   # "Everything okay server". The word before tells whether it is spoken to or about, see to_it()
+def like(w, names): return len(w) > 3 and any(difflib.SequenceMatcher(None, w.lower(), x.lower()).ratio() >= .8 for x in names)
+def spelled(t, names, heard=False):
+    """Puts the name right when it is nearly right ("Jervis, ..."), first or last. Typed words need a comma or the like beside it; the voice program often leaves those out"""
+    if not names: return t
+    W = r"[^\s,:;.!?\u0964\u2026\u2013\u2014/-]+"
+    a = re.match(rf"([^\w/]{{0,8}}(?:{HI}[\s,!.]+)?)({W})" + ("" if heard else r"(?=[,:?!])"), t, re.I)
+    if a and like(a[2], names): t = a[1] + names[0] + t[a.end():]
+    z = re.search((r"(?<=\s)" if heard else r"(?<=,)\s*") + rf"({W})(?=[\s?!.\u0964]*$)", t)
+    return t[:z.start(1)] + names[0] + t[z.end(1):] if z and like(z[1], names) else t
+EVERYDAY = set("""sunny happy lucky home house papa mama mummy mumma mom mum dad daddy bhai bhaiya didi dada dadi nana nani beta baby sir madam uncle aunty yes yeah nope today tomorrow yesterday night
+monday tuesday wednesday thursday friday saturday sunday movie music game light water food dinner lunch breakfast tea chai coffee school office work car phone wifi internet printer camera computer laptop family friend love king queen boss doctor sorry really maybe later wait time money sugar honey milk angel star moon sun rain""".split())
+def name_wrong(name, m=None):
+    """Why this can't be the assistant's name, or nothing. An everyday word or somebody's name would make it join in all the time"""
+    low = name.lower(); import unicodedata
+    if not 3 <= len(name) <= 15 or not all(unicodedata.category(c)[0] in "LM" for c in name): return "It has to be one word of 3 to 15 letters."
+    if low in ("alexa", "siri", "google", "cortana", "bixby", "gemini"): return "Phones and speakers listen to that name too."
+    if low in EVERYDAY | ABOUT | DOING or re.fullmatch(IT, low) or re.fullmatch(HI, low) or THANKS.fullmatch(low) or SPEAKS.fullmatch(low): return "That word comes up too often in the chat."
+    people = [str(v) for v in (load(NAMES) or {}).values()] + [str(((m or {}).get("from") or {}).get("first_name", ""))]
+    try: people += [x["text"] for x in board() if x.get("type") == "birthday"]
+    except Exception: pass   # the board is away: only the names known here
+    if any(w == low or like(w, (low,)) for p in people for w in re.findall(r"[^\W\d_]+", p.lower())): return "Somebody here is called that, or nearly."
+    return ""
+def rename(name, also=(), m=None):
+    """Gives the assistant a name, or takes it away with an empty one. Returns what to say"""
+    old = load(BOTNAME) or {}
+    if not name:
+        if not old: return "I have no name of my own. \u201cServer\u201d works."
+        show = old.get("before"); os.unlink(BOTNAME); text = "All right. From now on only \u201cServer\u201d and \u201cBot\u201d work."
+    else:
+        wrong = name_wrong(name, m)
+        if wrong: return f"I can\u2019t be called {name[:30]}. {wrong}"
+        name = name[0].upper() + name[1:]; show = name; before = old.get("before")
+        if not old:
+            try: before = tg("getMyName")["name"]
+            except (OSError, KeyError, TypeError): before = None
+        write(BOTNAME, {"name": name, "also": [x for x in also if isinstance(x, str) and not x.isascii() and not name_wrong(x, m)][:4], "before": before}); text = f"All right, I\u2019m {name} now. \u201cServer\u201d still works too."
+    if show:
+        try: tg("setMyName", name=show)
+        except OSError as e: print("Telegram keeps the old name:", e, flush=True); text += " Telegram shows the old name for now."
+    return text
+ABOUT = set("""the a an this that these those my our your his her their its whose which what any some every each another other one more no and or nor
+for to of on in at with from by near into onto about over under via per than like as is are was were where who
+new old big bigger small smaller better best bad same main second first next last own whole entire real rude cheap faster slower
+restart reboot check fix buy bought sell sold use using update install installed open close start stop clean move moved touch touched restarted rebooted checked fixed updated opened stopped started see saw love hate need want have has had get got call ask tell run build built make made try reset unplug shift keep kept kick put place break broke hide throw carry hit used using behind under between beside inside
+home web mail email file media game games dns vpn proxy print music movie cloud linux windows minecraft jellyfin plex discord telegram whatsapp chat
+ye yeh wo woh is us mera meri mere apna apni hamara humara tera tumhara naya purana ka ke ki ko se par pe aur ek wala""".split()); DOING = {"working", "happening", "going", "doing", "running", "morning", "evening", "winning", "raining", "snowing", "playing", "watching", "coming", "recording", "charging", "printing", "anything", "everything", "nothing", "something"}
+SPEAKS = re.compile(rf"""[^\w/]{{0,8}}(?:(?:{HI}|please|pls|and|so)[\s,!.]+)*(?:(?:what|who|how|where|when)(?:['\u2019]?s)?|which|why|whose|is|are|am|was|were|did|do|does|has|have|can|could|will|would|should|shall|may|any|anything|anyone|every(?:thing|one|body)|all|you|status|good|
+ play|tell|remind|add|cancel|translate|print|scan|show|find|suggest|recommend|give|set|start|stop|turn|make|note|remember|remove|tick|call|move|postpone|explain|check|list|read|count|help|run|plan|put|sing|say|wake|
+ kya|kab|kahan|kahaan|kaun|kaise|kaisa|kaisi|kitna|kitne|kitni|kyun|kyu|kal|aaj|abhi|sab|batao|bolo|sun|suno|\u0915\u094d\u092f\u093e|\u0915\u092c|\u0915\u0939\u093e\u0901|\u0915\u094c\u0928|\u0915\u0948\u0938\u0947|\u0915\u0948\u0938\u093e|\u0915\u093f\u0924\u0928\u093e|\u0915\u0932|\u0906\u091c|\u0938\u092c)(?!\w)""".replace("\n ", ""), re.I)   # it has to begin like a question or a request; "someone broke server" doesn't
+ASKED = re.compile(r"(?i)(?:.*\W)?(?:(?:play|tell|find|suggest|recommend|give|set|add|make|show|sing|start|plan)\W.*\Wan? [\w-]+|(?:cancel|do|print|scan|play|add|explain|translate|remember|read|say) (?:this|that))", re.S)   # "tell me a joke", "cancel that": what is wanted, not which server
+def to_it(t):
+    """The message without the name at its end, if it speaks to the server; None if it speaks about it, or isn't sure"""
+    m = speech(own_names())[2].fullmatch(t)
+    if not m: return None
+    said = re.sub(r"\s+home$", "", m[1], flags=re.I); w = (x := said.split())[-2 if len(x) > 1 and x[-1].lower() in ("good", "nice", "great", "fine") and x[-2].lower() in ABOUT - {"is", "are", "was", "all"} else -1].lower().strip("\"'\u2018\u2019\u201c\u201d(),"); w = w.replace("\u2019", "'")
+    if not SPEAKS.match(said): return None
+    if ASKED.fullmatch(said): return m
+    if re.search(r"(?i)(?<!\w)(?:an? [\w-]+|(?:turn|switch|shut|set|bring|power|back|log|sign|hook|give|pick)\w* (?:\w+ )?(?:off|on|down|up|in|out))$", said): return None   # "a paid server", "turn off server"
+    if w in ("have", "need", "want", "get", "see") and re.match(r"(?i)(?:what|which|how (?:many|much))(?!\w)", said): return m   # "which movies do we have server"
+    return None if w in ABOUT or w.endswith("'s") or w.endswith("ing") and w not in DOING or re.fullmatch(THANKS.pattern + r"|(?:.*\W)?(?:thanks|thank you)(?: (?:so much|a lot))?\W*", said, re.I | re.S) else m
+WHY = re.compile(r"(?:(?:and|but)\s+)?(?:why|when|since when|explain|tell me|how (?:long|much|many|do|can|to|bad)|what (?:is|does|happened|now|should)|kyu|kyun|kyon|\u0915\u094d\u092f\u094b\u0902)(?!\w)", re.I)   # a question, also without a question mark
+THANKS = re.compile(r"(?:(?:ok|okay|k|thanks?|thank you|thanx|thx|ty|great|nice|cool|good|perfect|super|shukriya|dhanyavaad|\u0927\u0928\u094d\u092f\u0935\u093e\u0926|\u0936\u0941\u0915\u094d\u0930\u093f\u092f\u093e|\u0a86\u0aad\u0abe\u0ab0)(?!\w)[\W_]*)+|[\W_]+", re.I)
+EXPLAIN = "Explain the message this is a reply to: what does it mean, and is there anything to do?"
+def meant(old):
+    """The bot was called without a question, as a reply to a message: (question, about). Only what a person typed counts as the question; words of a bot, and forwarded ones, stay information"""
+    t = str(old.get("text") or old.get("caption") or "").strip()
+    if not t: return "", ""
+    if (old.get("from") or {"is_bot": True}).get("is_bot") or old.get("sender_chat") or old.get("forward_origin") or old.get("via_bot"): return EXPLAIN, t
+    names = own_names(); t = spelled(t, names); w = speech(names)[0].match(t) or re.match(r"/ask(?:@\w+)?(?:\s+|$)", t, re.I); return (t[w.end():] if w else t).strip(), ""
+def asked(m, c, private=False, only=False):
+    """Whether this message is meant for the assistant; if so it is answered in the background (not with "only"). In a private chat with a member of the family group every message is"""
+    read(m); t = str(m.get("text") or m.get("caption") or "").strip(); who = m.get("from") or {}; bot = re.escape(c.get("bot") or "-"); old = m.get("reply_to_message") or {}; mine = str((old.get("from") or {}).get("username", "")).lower() == str(c.get("bot")).lower()
+    if not t or who.get("is_bot") or m.get("sender_chat") or m.get("forward_origin") or not os.path.exists(ASKS): return False
+    if private and not member(who.get("id")): return False
+    o = None if private else re.fullmatch(r"/owner(?:@" + bot + r")?\s+(\d{8})", t, re.I | re.A)
+    if o:
+        a = ask_post("/owner", {"code": o[1], "who": who["id"], "name": name_of(m)}, 15); a.get("text") and answer_to(m, a["text"]); return True
+    if re.fullmatch(r"/usage(?:@" + bot + r")?", t, re.I): threading.Thread(target=usage_now, args=(m,), daemon=True).start(); return True
+    q = re.match(r"/ask(?:@" + bot + r")?(?:\s+|$)", t, re.I)
+    if t[0] == "/" and not q: return False
+    called = re.search(r"(?<!\w)@" + bot + r"(?!\w)", t, re.I)
+    names = own_names()
+    if not q: t = spelled(t, names, "heard" in m)
+    CALL, LAST, _ = speech(names); word = None if q else CALL.match(t); last = None if q or word or called else LAST.fullmatch(t) or to_it(t)
+    plan = mine and re.match(r"\W*[\U0001F3AE\U0001F514\U0001F4CC]", str(read(old).get("text") or "")) and re.search(r"(?i)postpone|delay|cancel|call(ed)? (it )?off|later|earlier|\bmove|change|resched|shift|push|instead|\d", t)   # moving a game night or a reminder by replying to its message
+    if last and THANKS.fullmatch(last[1]): last = None
+    if mine: read(old)
+    said = str(old.get("text") or ""); ours = mine and (old.get("message_id") in answers or NOTE in said)   # the note tells it also after a restart
+    if ours and "?" not in t and "?" not in said and THANKS.fullmatch(t): ours = False   # "ok" and a thumb cost no question
+    if not (private or q or called or plan or word or last or ours or mine and ("?" in t or WHY.match(t))): return False   # "thanks" under an alert isn't a question
+    if only: return True
+    text = (t[q.end():] if q else t[word.end():] if word and not called else re.sub(r"(?i)[\s,]+home$", "", last[1]) + ("?" if "?" in last[2] else "") if last else re.sub(r"(?<!\w)@" + bot + r"(?!\w)", "", t, flags=re.I)).strip()[:2000]; about = str(old.get("text") or old.get("caption") or "")
+    if not text: text, about = meant(old); text = text[:2000]
+    if not text:
+        answer_to(m, "What should I do with this file? Reply to it, for example: server, print this." if attached(old) else "Yes? Ask me something, for example: did the backup work?", None if private else {"force_reply": True, "selective": True}); return True   # opens the reply box for this person, and a reply needs no "Server"
+    threading.Thread(target=ask_now, args=(m, text, re.sub(r"(?m)^.*" + NOTE + "$", "", about).strip()[:2000], attached(m) or attached(old)), daemon=True).start(); return True
+# ---- voice messages: home-voice turns them into text on this computer; only those words go on, like typed ones ----
+VOICE = E("NOTIFY_VOICE", "/run/home-voice/api.sock"); AI_OFF = E("NOTIFY_AI_OFF", "/var/lib/home-ask/off"); ears = threading.BoundedSemaphore(3)
+def voiced(m, c, private):
+    """In the group only what begins with "Server" counts, as with typed messages. To know that the words have to be heard first; everything else is forgotten at once"""
+    v = m.get("voice")
+    if not v or m.get("forward_origin") or (m.get("from") or {}).get("is_bot") or m.get("sender_chat") or not os.path.exists(ASKS) or not os.path.exists(VOICE) or os.path.exists(AI_OFF) or private and not member((m.get("from") or {}).get("id")): return False
+    if v.get("duration", 0) > 60 or (v.get("file_size") or 0) > 3 << 20:
+        if private: answer_to(m, "I can listen to one minute at most.")
+        return True
+    if not ears.acquire(blocking=False):
+        if private: answer_to(m, "I\u2019m still listening to the others. Try again in a moment.")
+        return True
+    threading.Thread(target=hear, args=(m, c, private, v), daemon=True).start(); return True
+def for_us(m, c, private, l):
+    """A recording written down once per language: the longest version that speaks to the assistant, or nothing. In the group two have to agree, as one alone can hear the name in other words"""
+    fit = [t for t in l if asked({**m, "text": t, "heard": t}, c, private, True)]; return max(fit, key=len) if len(fit) > 1 or fit and len(l) == 1 else ""
+def hear(m, c, private, v):
+    try:
+        try:
+            if private: tg("sendChatAction", chat_id=m["chat"]["id"], action="typing")
+            b = fetched({"id": v["file_id"], "size": v.get("file_size") or 0}); u = Unix("goto"); u.at = VOICE; u.wait = 130
+            try: u.request("POST", "/text", b, {"Content-Type": "application/octet-stream", "X-Names": json.dumps([*own_names()[:1], "Server"])}); r = u.getresponse(); a = json.loads(r.read())
+            finally: u.close()
+            t = str(a.get("text") or "").strip() if r.status == 200 else ""; w = a.get("versions") if t else None; w = {k: x for k, x in w.items() if isinstance(x, str) and x.strip()} if isinstance(w, dict) else {}
+        finally: ears.release()
+        if w:
+            t = for_us(m, c, private, list(w.values()))
+            if t: asked({**m, "text": t, "heard": t, "versions": w}, c, private)
+        elif t: asked({**m, "text": t, "heard": t}, c, private)
+        elif private: answer_to(m, "I couldn\u2019t understand that. Say it again, or type it.")
+    except Exception as e:
+        print("Voice:", type(e).__name__, flush=True)
+        if private:
+            try: answer_to(m, "I can\u2019t listen right now. Type it, please.")
+            except OSError: pass
+def neat(t):
+    """The assistant's words: no Markdown, every detail a bullet, no empty lines between bullets"""
+    t = re.sub(r"(?m)^[ \t]*[-*\u2013\u2022][ \t]+", "\u2022 ", re.sub(r"\*\*|__|`", "", t)); return re.sub(r"\n\s*\n(?=\u2022)", "\n", t).strip()
+NOTE = "AI can be wrong"
+def page(t):
+    """Plain words as our HTML. With bullets under it, the first line is a title"""
+    a, n, b = esc(t).partition("\n"); i = re.match(r"[^\w<&]{0,6}", a)[0]; return f"{i}<b>{a[len(i):]}</b>{n}{b}" if b.startswith("\u2022 ") else esc(t)
+def answer_to(m, text, k=None, ai=False):
+    said = m.get("heard"); said = f"\U0001F3A4 \u201c{esc(said[:200])}\u201d \u00b7 " if said else ""   # a voice message: what was understood
+    text = f"{esc(text)}\n\n<i>{said}{NOTE}</i>" if ai else page(text)   # everything is escaped: the AI can't change the look or add a link
+    a = tg("sendMessage", chat_id=m["chat"]["id"], text=text, parse_mode="HTML", reply_parameters={"message_id": m["message_id"], "allow_sending_without_reply": True}, link_preview_options={"is_disabled": True}, disable_notification=True, **({"reply_markup": k} if k else {}))
+    if isinstance(a, dict): answers[a.get("message_id")] = 1
+    while len(answers) > 300: del answers[next(iter(answers))]
+def usage_now(m):
+    """/usage: what is left of the assistant's limits. Reading them can take some seconds"""
+    try: answer_to(m, ask_post("/usage", {"x": 1}, 60)["text"])
+    except Exception as e:
+        print("Usage:", type(e).__name__, flush=True)
+        try: answer_to(m, "I can\u2019t tell right now. Try again later.")
+        except OSError: pass
+def ask_now(m, text, about, file=None):
+    try:
+        try: tg("sendChatAction", chat_id=m["chat"]["id"], action="typing")
+        except OSError: pass
+        printer = None
+        if re.search(r"(?i)print|toner|\bink\b|scan|\u092a\u094d\u0930\u093f\u0902\u091f", text + " " + about + " ".join((m.get("versions") or {}).values())):   # home-ask can't reach the printer itself
+            try: s = hub("GET", "/status", wait=12); printer = {"on": s.get("on"), "it_says": s.get("more") or s.get("text")}
+            except Told: pass
+        a = ask_post("/question", {"text": text, "versions": m.get("versions"), "printer": printer, "about": about, "name": name_of(m), "who": (m.get("from") or {}).get("id"), "called": (own_names() or ("",))[0], "file": file["name"] if file else "", "chat": m["chat"]["id"], "private": m["chat"].get("type") == "private"}); y = a.get("yes")
+        if not a.get("text"): raise OSError("no answer")
+        if m.get("versions") and a.get("heard"): m = {**m, "heard": str(a["heard"])}
+        if a.get("job"): return job_offer(m, a["text"], a["job"], file) if a["job"]["kind"] in ("print", "scan") else evening(m, a["job"])
+        answer_to(m, neat(a["text"]) + (f"\n\n\U0001F527 {y['what']}?" if y else ""), {"inline_keyboard": [[{"text": "Yes", "callback_data": "ay|" + y["id"]}, {"text": "No", "callback_data": "an|" + y["id"]}]]} if y else None, bool(a.get("ai")))
+    except Exception as e:
+        print("Assistant:", type(e).__name__, flush=True)
+        try: answer_to(m, "I can\u2019t answer right now. Alerts, reminders and /help still work.")
+        except OSError: pass
+def ask_pressed(q, what, i, say):
+    m = read(q["message"]); a = ask_post("/yes", {"id": i, "who": (q.get("from") or {}).get("id"), "name": name_of(q), "no": what == "an"}, 30); say(str(a.get("say", "That didn\u2019t work"))[:180])
+    if a.get("over"): tg("editMessageText", chat_id=m["chat"]["id"], message_id=m["message_id"], text=lines(m) + "\n" + esc(a.get("text") or "Too late, or already answered"), parse_mode="HTML", reply_markup={"inline_keyboard": []})
+    if a.get("do") == "speedtest": threading.Thread(target=speed_told, args=(m, time.time()), daemon=True).start()
+def speed_told(m, t0):
+    for _ in range(80):
+        time.sleep(2); s = load(SITE + "/speed.json") or {}
+        if s.get("time", 0) >= t0 - 2: break
+    else: s = None
+    try: answer_to(m, f"\U0001F4C8 Speed test\n\u2022 Download: {s['down']} Mbps\n\u2022 Upload: {s['up']} Mbps\n\u2022 Measured at the server\u2019s cable, not on a phone\u2019s Wi-Fi" if s else "The speed test gave no result. Look at goto/speedtest.")
+    except OSError: pass
+# ---- printing and scanning from the group. Files go from Telegram straight to the hub's print page, never to the assistant ----
+HUB = E("NOTIFY_HUB", "http://127.0.0.1/api/print"); jobs = {}; PAGES, WAITS, BIGGEST = 10, 600, 20 << 20   # pages for one request; seconds a button works; Telegram gives bots files up to 20 MB
+class Told(Exception): pass   # words for the group
+def attached(m):
+    """The file or picture of a message: {id, name, size}"""
+    f = m.get("document") or (m.get("photo") or [None])[-1]
+    if not isinstance(f, dict) or not f.get("file_id"): return None
+    return {"id": f["file_id"], "name": re.sub(r"[^\w .()-]", "", str(f.get("file_name") or "photo.jpg"))[-80:] or "file", "size": f.get("file_size") or 0}
+def hub(method, path, body=None, raw=False, wait=60):
+    b = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
+    try:
+        with urllib.request.urlopen(urllib.request.Request(HUB + path, b, {"X-Home": "1", "Host": "goto", "Content-Type": "application/octet-stream" if raw or isinstance(body, bytes) else "application/json"}, method=method), timeout=wait) as r:
+            if not raw: return json.loads(r.read())
+            if int(r.headers.get("Content-Length") or 0) > 45 << 20: raise Told("The scan is too large for Telegram. Scan it at goto/scan instead.")
+            return r.read()
+    except urllib.error.HTTPError as e:
+        try: t = json.loads(e.read())["error"]
+        except (ValueError, KeyError, TypeError): t = "Print & Scan doesn\u2019t answer right now."
+        raise Told(t) from None
+    except OSError: raise Told("Print & Scan doesn\u2019t answer right now.") from None
+def fetched(f):
+    if f["size"] > BIGGEST: raise Told("Telegram gives me files up to 20 MB only. Print this one at goto/print.")
+    p = tg("getFile", file_id=f["id"])["file_path"]
+    try:
+        with urllib.request.urlopen(f"{API}/file/bot{(load(TG) or {}).get('token', '')}/{urllib.parse.quote(p)}", timeout=60) as r: b = r.read(BIGGEST + 1)
+    except OSError: raise Told("I couldn\u2019t get the file from Telegram. Try again.") from None   # without the address: it holds the bot's key
+    if len(b) > BIGGEST: raise Told("That file is too large. Print it at goto/print.")
+    return b
+def job_offer(m, text, j, file):
+    try:
+        s = hub("GET", "/status", wait=30)
+        if not s.get("on"): raise Told("The printer is off or not on the network.")
+        warn = f"\n\u2022 \u26a0\ufe0f The printer says: {', '.join(s['more'])}." if s.get("more") else ""
+        if j["kind"] == "print":
+            if not file: raise Told("Send the file with your question under it, or reply to the file.")
+            a = hub("PUT", "/file?" + urllib.parse.urlencode({"name": file["name"]}), fetched(file), wait=150); n = a["pages"] * j["copies"]; j = {**j, "id": a["id"]}
+            if n > PAGES: hub("POST", "/drop", {"id": a["id"]}); raise Told(f"That would be {n} pages. From here {PAGES} is the most. Use goto/print for more.")
+            line = f"\U0001F5A8 Print {file['name']}\n\u2022 {a['pages']} page{'s' * (a['pages'] != 1)}" + (f", {j['copies']} copies" if j["copies"] > 1 else "") + ("\n\u2022 In colour" if j["colour"] else "\n\u2022 Black and white") + (", both sides" if j["both"] and a["pages"] > 1 else ""); go = "Print"
+        else: line = "\U0001F4E0 Scan\n\u2022 " + ("Put the pages in the feeder on top" if j["feeder"] else "Put the page on the glass, face down") + "\n\u2022 Then press Scan\n\u2022 " + ("Only this chat will see it" if m["chat"].get("type") == "private" else "Everyone in this group will see it"); go = "Scan"
+    except (Told, KeyError, TypeError) as e: return answer_to(m, str(e) if isinstance(e, Told) else "That didn\u2019t work. Use goto/print.")
+    for k in [k for k, x in jobs.items() if time.time() > x["end"]]: del jobs[k]
+    i = os.urandom(8).hex(); jobs[i] = {**j, "chat": m["chat"]["id"], "end": time.time() + WAITS}
+    answer_to(m, line + warn, {"inline_keyboard": [[{"text": go, "callback_data": "jy|" + i}, {"text": "Cancel", "callback_data": "jn|" + i}]]})
+def job_pressed(q, what, i, say):
+    m = read(q["message"]); j = jobs.pop(i, None); show = lambda t: tg("editMessageText", chat_id=m["chat"]["id"], message_id=m["message_id"], text=page(t), parse_mode="HTML", reply_markup={"inline_keyboard": []})
+    if not j or j["chat"] != m["chat"]["id"]: return say("Too late, or already pressed")
+    if time.time() > j["end"]: say("Too late"); return show(m.get("text", "") + "\nToo late. Ask again.")
+    if what == "jn":
+        say("Cancelled"); show("Cancelled.")
+        if j["kind"] == "print": hub("POST", "/drop", {"id": j["id"]})
+        return
+    say("One moment"); show(("\U0001F5A8 Printing\u2026" if j["kind"] == "print" else "\U0001F4E0 Scanning\u2026") + f" ({name_of(q)})"); threading.Thread(target=job_do, args=(m, j, show), daemon=True).start()
+def job_do(m, j, show):
+    try:
+        if j["kind"] == "print":
+            hub("POST", "/print", {"id": j["id"], "copies": j["copies"], "colour": j["colour"], "both": j["both"]}); end = time.time() + 900; bad = 0
+            while time.time() < end:
+                time.sleep(STEP)
+                try: s = hub("GET", "/file/" + j["id"])
+                except Told: bad += 1; s = {}
+                if bad > 5: raise Told("I lost sight of this print. Look at the printer.")
+                if s.get("state") == "done": return show("\u2705 Printed.")
+                if s.get("state") in ("failed", "cancelled"): raise Told(s.get("text") or "The printing was cancelled.")
+            raise Told("The printer hasn\u2019t finished. Look at its screen.")
+        sid = hub("POST", "/scan", {"from": "feeder" if j["feeder"] else "glass", "colour": j["colour"]})["sid"]
+        try:
+            end = time.time() + 600
+            while True:
+                time.sleep(STEP); s = hub("GET", "/scan/" + sid)
+                if not s["busy"]: break
+                if time.time() > end: hub("POST", "/stop", {"id": sid}); raise Told("The scanner didn\u2019t finish. Look at the printer.")
+            if s["error"] or not s["pages"]: raise Told(s["error"] or "Nothing came from the scanner. Try again.")
+            send_file(m, hub("GET", f"/scan/{sid}/pdf", raw=True, wait=120), "Scan " + time.strftime("%-d %b %Y %H.%M") + ".pdf"); n = len(s["pages"]); show(f"\u2705 Scanned, {n} page{'s' * (n != 1)}.")
+        finally:
+            try: hub("POST", "/drop", {"id": sid})
+            except Told: pass
+    except (Told, OSError, KeyError, TypeError) as e:
+        isinstance(e, Told) or print("Print or scan:", type(e).__name__, flush=True)
+        try: show("\u274C " + (str(e) if isinstance(e, Told) else "That didn\u2019t work. Use goto/print."))
+        except OSError: pass
+def send_file(m, b, name):
+    e = "home" + os.urandom(12).hex(); part = lambda k, v: f'--{e}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+    body = part("chat_id", m["chat"]["id"]) + f'--{e}\r\nContent-Disposition: form-data; name="document"; filename="{name}"\r\nContent-Type: application/pdf\r\n\r\n'.encode() + b + f"\r\n--{e}--\r\n".encode()
+    try: urllib.request.urlopen(urllib.request.Request(f"{API}/bot{(load(TG) or {}).get('token', '')}/sendDocument", body, {"Content-Type": "multipart/form-data; boundary=" + e}), timeout=120).close()
+    except OSError: raise Told("The scan is done, but sending it to Telegram didn\u2019t work. Try again.") from None
+STEP = float(E("NOTIFY_STEP", "2"))
 helped = {}; WORDS = {"help": "h", "start": "h", "bot": "b", "bot_help": "b", "server": "s", "server_help": "s", "troubleshoot": "fix", "fix": "fix", "problem": "fix", "shortcomings": "limits", "limits": "limits"}
 def heard(m):
     """A message in the group. Only the commands and new members matter; nothing is kept"""
@@ -198,6 +533,9 @@ def heard(m):
         return post(card("\U0001F44B", "Welcome, " + html.unescape(", ".join(new[:5])) + "!", ["This is the family\u2019s group with our home server.", "It sends reminders, birthdays, a morning summary, and alerts when something at home needs a look."], ["Press a button to see more, or type /help at any time."]), {"inline_keyboard": MORE + alone()})
     t = str(m.get("text", "")).strip().lower().replace("-", "_"); t = "/help" if private and t == "/start help" else t
     q = re.fullmatch(r"/([a-z_]+)(?:@" + re.escape(c.get("bot", "").lower()) + r")?", t); page = q and WORDS.get(q[1])
+    if not page and voiced(m, c, private): return
+    if not page and asked(m, c, private): return
+    if private and not page and attached(m) and os.path.exists(ASKS) and member(who): return answer_to(m, "What should I do with this file? Reply to it, for example: print this.")
     if not page or time.monotonic() - helped.get(chat["id"], -99) < 2 or private and not member(who): return
     if len(helped) > 500: helped.clear()
     if private and chat["id"] not in helped: menu(who)
@@ -209,7 +547,7 @@ def turn(q, page, say):
     say(note)
 def menu(chat=None):
     """The list Telegram shows after typing /, in the group or in one person's own chat"""
-    c = load(TG) or {}; tg("setMyCommands", commands=[{"command": k, "description": t} for k, t in (("help", "All the help in one place"), ("bot_help", "What the bot does"), ("server_help", "What the server does, with links to its pages"), ("troubleshoot", "Answers for common problems"), ("shortcomings", "What the server can\u2019t do"))], scope={"type": "chat", "chat_id": chat or c.get("family")})
+    c = load(TG) or {}; tg("setMyCommands", commands=[{"command": k, "description": t} for k, t in (*([("ask", "Ask the assistant something"), ("usage", "How much the assistant can still do")] if os.path.exists(ASKS) else []), ("help", "All the help in one place"), ("bot_help", "What the bot does"), ("server_help", "What the server does, with links to its pages"), ("troubleshoot", "Answers for common problems"), ("shortcomings", "What the server can\u2019t do"))], scope={"type": "chat", "chat_id": chat or c.get("family")})
 def listen():
     """Waits for button presses, /help and new members. Telegram holds each request open until there is one."""
     at = 0; bad = 0; listed = False
@@ -258,7 +596,8 @@ def setup():
 
 # ---- family board ----
 class Unix(http.client.HTTPConnection):
-    def connect(self): self.sock = socket.socket(socket.AF_UNIX); self.sock.settimeout(15); self.sock.connect(BOARD)
+    at, wait = BOARD, 15
+    def connect(self): self.sock = socket.socket(socket.AF_UNIX); self.sock.settimeout(self.wait); self.sock.connect(self.at)
 def board_ask(method, path, d=None):
     c = Unix("goto")
     try:
@@ -289,6 +628,23 @@ def weather():
                                     "hours": [(t, a or 0, b or 0) for t, a, b in zip(h["time"], h["precipitation_probability"], h["precipitation"])]}
         return had[1]
     except (OSError, ValueError, KeyError, TypeError, IndexError) as e: print("weather:", type(e).__name__, flush=True); return None
+WISHES = "Movie wishes"
+def film(t):
+    """A title or a file's name as {(words, year or "")}: with and without what looks like a year, so that 1984 can be part of a title"""
+    t = re.split(r"(?i)[\W_](?:\d{3,4}p|4k|s\d\d?(?:e\d+)?|season|blu-?ray|web-?(?:dl|rip)|hdrip|brrip|x26[45])(?![^\W_])", " " + str(t))[0]; w = re.findall(r"[^\W_]+", re.sub("['\u2019]", "", t.lower())); w = w[1:] if len(w) > 1 and w[0] in ("the", "a", "an") else w
+    y = next((i for i in range(len(w) - 1, 0, -1) if re.fullmatch(r"(?:19|20)\d\d", w[i]) and int(w[i]) <= time.localtime().tm_year + 1), None)
+    return {(" ".join(w), "")} | ({(" ".join(w[:y]), w[y])} if y else set())
+def same_film(a, b): return any(x[0] and x[0] == y[0] and (not x[1] or not y[1] or x[1] == y[1]) for x in film(a) for y in film(b))
+def is_wishes(name):
+    """Whether a list's name means the movie wishes, however somebody called it: Movies to watch, Watchlist, Film wish list"""
+    w = re.findall(r"[a-z]+", name.lower()); s = " ".join(w); rest = set(w) - set("movie movies film films show shows series wish wishes wishlist watch watchlist list lists to the our my family and we want tv".split())
+    return not rest and ("watchlist" in w or "watch list" in s or "to watch" in s or bool(re.search(r"\bwish", s) and re.search(r"\b(movie|film|show|series)", s)))
+def wish_lists(items):
+    """The open lists with movie wishes, the one with the usual name first"""
+    return sorted((b for b in items if b["type"] == "note" and b.get("todo") and "done" not in b and is_wishes(b["text"])), key=lambda b: b["text"].lower() != WISHES.lower())
+def wished(names):
+    """Open wishes from the board that one of these new titles fulfils: [(name, list, place, wish)]"""
+    return [(n, b["id"], i, x["t"]) for b in wish_lists(board()) for i, x in enumerate(b.get("list") or []) if not x["d"] for n in names if same_film(x["t"], n)]
 def birthday_line(b): return esc(b["text"]) + (f" turns {b['turns']}" if b.get("turns") else "")
 def due(items, now):
     """What should have been said by now: [(key, line, button)] of today's things without a time, and [(key, message, button)] for the rest. A key names one item on one day, so a new time or date is announced again."""
@@ -303,7 +659,7 @@ def due(items, now):
         elif b["type"] == "reminder" and d == 0:
             if not b.get("time"):
                 if t >= MORNING: morning.append((k, "\u2022 " + esc(b["text"]) + who, me))
-            elif b["time"] <= t: out.append((k, card("\U0001F514", b["text"], ["\U0001F552 " + b["time"] + who]), me))
+            elif b["time"] <= t: out.append((k, card("\U0001F514", b["text"], (), ["<i>" + b["time"] + who + "</i>"]), me))
     return morning, out
 def summary(items, now, w):
     """The 08:00 message, or None when there is nothing to say"""
@@ -312,9 +668,9 @@ def summary(items, now, w):
     if not w and not today: return None
     q = []
     if w:
-        q = [f"{w['sky'][0]} {w['sky'][1]}, <b>{w['now']}\u00b0</b> now", f"\U0001F321 {w['min']}\u00b0 to {w['max']}\u00b0", f"\u2614 {w['rain']}% chance of rain"]
-        if w["air"] is not None: q.append(f"\U0001F343 Air quality {w['air']}, " + next(n for m, n in AIRS if w["air"] <= m))
-    return card("\u2600\ufe0f", "Good morning, it\u2019s " + now.strftime("%A %-d %B"), q, (["", "<b>Today</b>"] + today) if today else ["", "Nothing on the board today."])
+        q = [f"{w['sky'][1]}, <b>{w['now']}\u00b0</b> now, {w['min']}\u00b0 to {w['max']}\u00b0 today", f"Rain: {w['rain']}% chance"]
+        if w["air"] is not None: q.append(f"Air quality: {w['air']}, " + next(n for m, n in AIRS if w["air"] <= m))
+    return card("\u2600\ufe0f", "Good morning, it\u2019s " + now.strftime("%A %-d %B"), q, (["", "<b>Today</b>"] + [point(x) for x in today]) if today else ["", "Nothing on the board today."])
 def once(now=None):
     """Sends what is due and not sent yet. Returns how many messages went out."""
     now = now or dt.datetime.now(); st = load(STATE); first = st is None; sent = {} if first else st; items = board(); morning, timed = due(items, now); n = 0; t = now.strftime("%H:%M"); whole = "summary|" + now.date().isoformat()
@@ -331,8 +687,106 @@ def once(now=None):
         text = summary(items, now, w)
         if text: send(text, buttons=[m[2] for m in day if m[2]]); n += 1
         keep([whole] + [m[0] for m in day])
-    elif day: send(card("\U0001F4CC", "For today", (), [m[1] for m in day]), buttons=[m[2] for m in day if m[2]]); keep([m[0] for m in day]); n += 1
+    elif day: send(card("\U0001F4CC", "For today", [m[1] for m in day]), buttons=[m[2] for m in day if m[2]]); keep([m[0] for m in day]); n += 1
     return n
+# ---- polls, movie night and game night. Kept in a file, so a restart doesn't lose them ----
+NIGHTS = E("NOTIFY_NIGHTS", "/var/lib/home-notify/nights.json"); PLAY = 6 * 3600   # how long wins can be noted with the buttons
+def clock_(t): return time.strftime("%H:%M" if time.strftime("%F", time.localtime(t)) == time.strftime("%F") else "%A %-d %B, %H:%M", time.localtime(t))
+def say_group(text, k=None, quiet=False, to=None): return tg("sendMessage", chat_id=(load(TG) or {}).get("family"), text=text, parse_mode="HTML", disable_notification=quiet, **({"reply_markup": k} if k else {}), **({"reply_parameters": {"message_id": to, "allow_sending_without_reply": True}} if to else {}))
+def evening(m, j):
+    """What the assistant prepared: a new name (for a person or for itself), a poll, a movie vote or a game night"""
+    if j["kind"] == "name":
+        write(NAMES, {**(load(NAMES) or {}), str(m["from"]["id"]): j["name"][:30]}); return answer_to(m, f"All right, {j['name'][:30]}.")
+    if j["kind"] == "bot_name": return answer_to(m, rename(j["name"], j["also"], m))
+    if j["kind"] == "change": return moved(m, j)
+    with hold:
+        A = load(NIGHTS) or {}; i = os.urandom(4).hex()
+        if len(A) >= 8: return answer_to(m, "There are 8 votes and game nights open already. Wait until one is over.")
+        if j["kind"] == "game":
+            x = {"kind": "game", "game": j["game"], "at": j["at"], "in": {}, "out": {}, "wins": {}, "last": [], "told": j["at"] - time.time() < 1200}; x["mid"] = say_group(*invitation(i, x))["message_id"]
+        else:
+            r = tg("sendPoll", chat_id=m["chat"]["id"], question=("\U0001F3AC " if j["kind"] == "movie" else "") + j["question"], options=[{"text": o} for o in j["options"]], is_anonymous=False, reply_parameters={"message_id": m["message_id"], "allow_sending_without_reply": True})
+            x = {"kind": j["kind"], "mid": r["message_id"], "end": time.time() + j["minutes"] * 60}; tg("sendMessage", chat_id=m["chat"]["id"], text=f"<i>The vote ends at {clock_(x['end'])}</i>", parse_mode="HTML", disable_notification=True)
+        write(NIGHTS, {**A, i: x})
+def moved(m, j):
+    """Another time for a game night, or none. Whoever was in stays in"""
+    with hold:
+        A = load(NIGHTS) or {}; now = time.time(); G = {i: x for i, x in A.items() if x["kind"] == "game"}; to = (m.get("reply_to_message") or {}).get("message_id")
+        pick = [i for i, x in G.items() if to and to in (x["mid"], x.get("started"), x.get("reminder"))] or [i for i, x in G.items() if j["game"] and j["game"].lower() in x["game"].lower()] or list(G)
+        if len(pick) > 1: pick = [i for i in pick if not G[i].get("started")] or pick
+        if not pick: return answer_to(m, "There is no game night open.")
+        if len(pick) > 1: return answer_to(m, "There are several game nights. Reply to the invitation of the one you mean.")
+        i = pick[0]; x = A[i]; was = x["at"]; who = name_of(m)
+        if x.get("started"): return answer_to(m, "It has started already.")
+        if not j["cancel"]:
+            at = was + j["later"] * 60 if j["later"] else time.mktime(time.strptime((j["date"] or time.strftime("%Y-%m-%d", time.localtime(was))) + " " + j["time"], "%Y-%m-%d %H:%M"))
+            if not now + 60 < at < now + 30 * 86400: return answer_to(m, "Choose a time from now on, within a month.")
+            x.update(at=int(at), told=at - now < 1200)
+        try: tg("editMessageReplyMarkup", chat_id=(load(TG) or {}).get("family"), message_id=x["mid"], reply_markup={"inline_keyboard": []})   # the old invitation
+        except Refused: pass
+        if j["cancel"]: say_group(card("\U0001F3AE", f"{x['game']} is off", [f"Called off by {esc(who)}"]), to=x["mid"]); del A[i]
+        else: text, k = invitation(i, x, f"Moved from {clock_(was)} by {esc(who)}"); x["mid"] = say_group(text, k)["message_id"]; x.pop("reminder", None)
+        write(NIGHTS, A)
+def invitation(i, x, more=""):
+    l = ([("In: " + ", ".join(map(esc, x["in"].values())))] if x["in"] else ["Nobody is in yet"]) + (["Not this time: " + ", ".join(map(esc, x["out"].values()))] if x["out"] else [])
+    return card("\U0001F3AE", f"{x['game']}: {clock_(x['at'])}", ([more] if more else []) + l, ["<i>Who is in? Press a button</i>"]), {"inline_keyboard": [[{"text": "I\u2019m in", "callback_data": "gi|" + i}, {"text": "Not this time", "callback_data": "go|" + i}]]}
+def playing(i, x):
+    w = sorted(x["wins"].items(), key=lambda a: -a[1]); u = address(); b = [{"text": "\U0001F3C6 " + n, "callback_data": f"gw|{i}:{k}"} for k, n in x["in"].items()]
+    return card("\U0001F3AE", f"Time for {x['game']}!", [f"{esc(x['in'].get(k, '?'))}: {n} win{'s' * (n != 1)}" for k, n in w if n] or ["Playing: " + ", ".join(map(esc, x["in"].values()))], ["<i>After every race or round, press who won</i>"]), {"inline_keyboard": [b[n:n + 2] for n in range(0, len(b), 2)] + [[*([{"text": "Undo the last", "callback_data": "gu|" + i}] if x["last"] else []), *([{"text": "Open the games", "url": u + "/games"}] if u else [])]]}
+def game_pressed(q, what, i, say):
+    i, _, k = i.partition(":"); who = str((q.get("from") or {}).get("id"))
+    with hold:
+        A = load(NIGHTS) or {}; x = A.get(i)
+        if not x: return say("This one is over")
+        if what in ("gi", "go"):
+            if x.get("started"): return say("It has started already")
+            to, other = (x["in"], x["out"]) if what == "gi" else (x["out"], x["in"])
+            if who in to: return say("I know already")
+            if len(x["in"]) >= 12 and what == "gi": return say("It\u2019s full")
+            other.pop(who, None); n = name_of(q); n = f"Player {len(x['in']) + 1}" if n == "someone" else n; to[who] = n if n not in to.values() else f"{n} {len(to) + 1}"; text, b = invitation(i, x); mid = x["mid"]; done = "You\u2019re in" if what == "gi" else "All right"
+        else:
+            if not x.get("started"): return say("It hasn\u2019t started yet")
+            if what == "gu":
+                if not x["last"]: return say("Nothing to undo")
+                k = x["last"].pop(); n = -1
+            elif k not in x["in"]: return say("Not in this game")
+            else: x["last"] = (x["last"] + [k])[-50:]; n = 1
+            if "wins" not in ask_post("/win", {"game": x["game"], "name": x["in"][k], "n": n}, 15): return say("That didn\u2019t work. Try again.")
+            x["wins"][k] = x["wins"].get(k, 0) + n; text, b = playing(i, x); mid = x["started"]; done = f"A win for {x['in'][k]}" if n > 0 else "Taken back"
+        write(NIGHTS, A); say(done)
+        try: tg("editMessageText", chat_id=q["message"]["chat"]["id"], message_id=mid, text=text, parse_mode="HTML", reply_markup=b)
+        except Refused: pass
+def evenings(now=None):
+    """What is due: the end of a vote, a reminder, the start and the end of a game night"""
+    now = now or time.time()
+    for i in list(load(NIGHTS) or {}):
+        with hold:
+            A = load(NIGHTS) or {}; x = A.get(i)
+            if not x: continue
+            keep_ = lambda: write(NIGHTS, A)
+            if x["kind"] != "game":
+                if now < x["end"]: continue
+                if "result" not in x:   # kept first: Telegram ends a vote only once, and the message below can fail
+                    try: x["result"] = tg("stopPoll", chat_id=(load(TG) or {}).get("family"), message_id=x["mid"])["options"]; keep_()
+                    except Refused: del A[i]; keep_(); continue   # deleted, or ended by hand
+                o = x["result"]; top = max(a["voter_count"] for a in o); best = [a["text"] for a in o if a["voter_count"] == top]
+                if not top: say_group(card("\U0001F5F3", "Nobody voted"), quiet=True, to=x["mid"]); del A[i]; keep_(); continue
+                pick = best[0] if len(best) == 1 else best[os.urandom(1)[0] % len(best)]; u = x["kind"] == "movie" and address()
+                say_group(card("\U0001F3AC" if x["kind"] == "movie" else "\U0001F5F3", pick, [f"{top} vote{'s' * (top != 1)}"] + ([f"A tie between {esc(' and '.join(best))}. Chance decided."] if len(best) > 1 else [])), {"inline_keyboard": [[{"text": "Open Movies", "url": u + "/movies"}]]} if u else None, to=x["mid"]); del A[i]; keep_()
+            elif x.get("started"):
+                if now < x["at"] + PLAY: continue
+                del A[i]; keep_()
+                try: tg("editMessageReplyMarkup", chat_id=(load(TG) or {}).get("family"), message_id=x["started"], reply_markup={"inline_keyboard": []})
+                except Refused: pass
+            elif now >= x["at"]:
+                try: tg("editMessageReplyMarkup", chat_id=(load(TG) or {}).get("family"), message_id=x["mid"], reply_markup={"inline_keyboard": []})
+                except Refused: pass
+                if len(x["in"]) < 2 or now > x["at"] + 1800:   # too few, or the server was off at that time
+                    say_group(card("\U0001F3AE", f"{x['game']} is off", ["Fewer than two people joined"] if len(x["in"]) < 2 else ["The server was away at the start"]), quiet=True); del A[i]; keep_(); continue
+                x["started"] = say_group(*playing(i, x))["message_id"]; keep_()
+            elif now >= x["at"] - 900 and not x["told"]:
+                x["told"] = True; keep_()
+                if x["in"]: x["reminder"] = say_group(card("\U0001F3AE", f"{x['game']} in {max(1, round((x['at'] - now) / 60))} minutes", ["In: " + ", ".join(map(esc, x["in"].values()))]), to=x["mid"])["message_id"]; keep_()
 def loop():
     bad = 0; threading.Thread(target=listen, daemon=True).start()
     while True:
@@ -344,42 +798,67 @@ def loop():
             except Exception as e:
                 bad += 1
                 if bad in (3, 60) and os.path.exists(TG): print("Could not send or read the board, still trying:", type(e).__name__, e, flush=True)
+            try: evenings()   # on its own, so that a problem with the board doesn't hold up a vote
+            except Exception as e: print("Votes and game nights, still trying:", type(e).__name__, flush=True)
         time.sleep(min(300, 20 * (1 + bad)))
 
 # ---- weekly health ----
 REFRESH = None   # if your router refreshes its connection every night, put the times here, such as ("04:59", "05:15"), and it is not told as a fault
 def refresh_time(t): return bool(REFRESH) and REFRESH[0] <= time.strftime("%H:%M", time.localtime(t)) <= REFRESH[1]
-def records(days=7):
-    out = []; since = time.time() - days * 86400
+def recorded(days=7):
+    since = time.time() - days * 86400
     for p in sorted(glob.glob(DIAG + "/20*.jsonl")):
         for l in open(p):
             try: r = json.loads(l)
             except ValueError: continue
-            if r.get("t", 0) >= since: out.append(r)
+            if r.get("t", 0) >= since: yield r
+def records(days=7): return list(recorded(days))
+SPEED = E("NOTIFY_SPEED", "/run/home-speed/api.sock")
+def internet_week():
+    """The last 7 days in plain lines, for the Sunday message and for your internet provider"""
+    out = []; day = lambda t: time.strftime("%a %-d %b, %H:%M", time.localtime(t))
+    try: c = Unix("goto"); c.at = SPEED; c.wait = 15; c.request("GET", "/state?days=7"); s = json.loads(c.getresponse().read()); c.close()
+    except (OSError, ValueError, http.client.HTTPException): s = {}
+    T = [x for x in s.get("tests", []) if "err" not in x and x.get("t", 0) > time.time() - 7 * 86400 and "down" in x and "up" in x]; u = s.get("usual") or {}
+    for k, n in (("down", "Download"), ("up", "Upload")):
+        if T: l = sorted(x[k] for x in T); low = min(T, key=lambda x: x[k]); out.append(f"{n}: {l[len(l) // 2]:.0f} Mbps in the middle, lowest {low[k]:.0f} on {day(low['t'])}")
+    if T: slow = sum(any(u.get(k) and x[k] < u[k] * .6 for k in ("down", "up")) for x in T); out.append(f"Speed tests far below normal: {slow} of {len(T)}")
+    B = []; seen = False
+    for r in recorded():
+        seen = True
+        if refresh_time(r["t"]) or r.get("safe") or (r.get("ping", {}).get("internet") or [100])[0] < 50: continue
+        if B and r["t"] - B[-1][1] <= 600: B[-1][1] = r["t"]; B[-1][2] += 1
+        else: B.append([r["t"], r["t"], 1])
+    if B: w = max(B, key=lambda b: b[2]); out.append(f"Breaks: {len(B)}, about {sum(b[2] for b in B)} min together, longest {w[2]} min on {day(w[0])}")
+    elif seen: out.append("Breaks: none")
     return out
 def groups(ts, gap=600):
     """Moments close together count as one event"""
     n = 0; last = 0
     for t in ts: n += t - last > gap; last = t
     return n
-def health():
-    """(all well?, text)"""
+WATCHED = E("NOTIFY_WATCHED", "/var/lib/home-watch/state.json")
+def health(brief=False):
+    """(all well?, text). brief: what home-watch has already told about and is still wrong becomes one line, not the same alert again"""
+    told = [k for k, s in ((load(WATCHED) or {}).get("wrong") or {}).items() if s.get("told")] if brief else []; again = []
     now = time.time(); bad = []; ok = []; R = records()
-    say = lambda good, text: (ok if good else bad).append(text)
+    def say(good, text, about=(), name=""):
+        if not good and any(k.startswith(about) for k in told if about): again.append(name)
+        else: (ok if good else bad).append(text)
     if not R or now - R[-1]["t"] > 900: bad.append("The fault log (home-diag) is not running")
     # drives
     smart = next((r["smart"] for r in reversed(R) if r.get("smart")), {}); ill = [k for k, s in smart.items() if s.get("ok") is False or s.get("pending") or s.get("uncorrectable")]
 #@if DATA_DRIVE
-    if not os.path.ismount(E("NOTIFY_DATA", "/srv/data")): bad.append("The data drive is not available")
+    if not os.path.ismount(E("NOTIFY_DATA", "/srv/data")): say(False, "The data drive is not available", ("drive data",), "the data drive")
     else:
         f = shutil.disk_usage(E("NOTIFY_DATA", "/srv/data")); s = shutil.disk_usage("/"); tight = f.free < min(50e9, f.total / 10) or s.free < min(20e9, s.total / 10)
-        say(not tight, f"{'Space is running out' if tight else 'Free space'}: {f.free / 1e9:.0f} GB for media, {s.free / 1e9:.0f} GB for the system")
+        say(not tight, f"{'Space is running out' if tight else 'Free space'}: {f.free / 1e9:.0f} GB for media, {s.free / 1e9:.0f} GB for the system", ("space ",), "free space")
 #@end
-    say(not ill and bool(smart), "Drives are healthy" if smart and not ill else f"Drive {', '.join(ill)} reports problems" if ill else "The drives' health could not be read")
+    say(not ill and bool(smart), "Drives are healthy" if smart and not ill else f"Drive {', '.join(ill)} reports problems" if ill else "The drives' health could not be read", ("health ",) if ill else (), "a drive's health")
     # backup and updates
 #@if DATA_DRIVE
     b = load(SITE + "/backup.json", {}); age = (now - b.get("time", 0)) / 3600
-    say(bool(b.get("ok")) and age < 30 and not b.get("near"), f"Last backup {time.strftime('%a %H:%M', time.localtime(b['time']))}, {b.get('gb')} of {b.get('limit')} GB used" + ("" if b.get("ok") else ", and the newest try FAILED") if b.get("time") else "No backup found")
+    say(bool(b.get("ok")) and age < 30 and not b.get("near"), f"Last backup {time.strftime('%a %H:%M', time.localtime(b['time']))}, {b.get('gb')} of {b.get('limit')} GB used" + ("" if b.get("ok") else ", and the newest try FAILED") if b.get("time") else "No backup found", ("backup",), "backups")
 #@end
     u = load(SITE + "/updates.json", {})
     if u.get("failed"): bad.append("App update failed: " + ", ".join(u["failed"]))
@@ -402,18 +881,19 @@ def health():
     temp = [r["temp"] for r in R if r.get("temp") is not None]
     if temp: say(max(temp) < 85, f"Temperature {round(sum(temp) / len(temp))} \u00b0C on average, {max(temp)} at most")
     now_bad = [x[5:] for x in (R[-1]["faults"] if R else []) if x.startswith("app: ")]; units = [x.split()[0] for x in run("systemctl", "--failed", "--no-legend", "--plain").splitlines() if x.strip()]
-    if now_bad: bad.append("Apps not working now: " + ", ".join(now_bad))
-    if units: bad.append("Services that failed: " + ", ".join(units))
+    if now_bad: say(False, "Apps not working now: " + ", ".join(now_bad), ("app ",), "apps")
+    if units: say(False, "Services that failed: " + ", ".join(units), ("app service",), "services")
     if os.path.exists(SAFE): bad.append("Safe mode is on")
+    if again: bad.append("Still open from earlier alerts: " + ", ".join(dict.fromkeys(again)))
     return not bad, "\n".join(["\u26a0\ufe0f " + x for x in bad] + ["\u2713 " + x for x in ok])
 def main():
     a = sys.argv[1:]; os.umask(0o077)
     if a == ["run"]: return loop()
     if a and a[0] == "health":
-        good, text = health(); title = "Home server: all well this week" if good else "Home server: something needs a look"
+        good, text = health(a[1:] == ["send"]); title = "Home server: all well this week" if good else "Home server: something needs a look"
         if a[1:] != ["send"]: return print(title + "\n\n" + text)
-        l = [esc(x) for x in text.split("\n")]; bad = [x for x in l if x.startswith("\u26a0")]; ok = [x for x in l if x not in bad]
-        text = card("\U0001F7E2" if good else "\U0001F7E1", title, bad or ok, () if good else [f"<blockquote expandable><b>Everything else is fine</b>\n" + "\n".join(ok) + "</blockquote>"] if ok else ())
+        W = internet_week(); W = ["", "<b>Internet this week</b>"] + [point(esc(x)) for x in W] if W else []; l = [esc(x) for x in text.split("\n") if not (W and x.startswith("\u2713 Internet"))]; bad = [x for x in l if x.startswith("\u26a0")]; ok = [x for x in l if x not in bad]
+        text = card("\U0001F7E2" if good else "\U0001F7E1", title, bad or ok, W if good else W + [f"<blockquote expandable><b>Everything else is fine</b>\n" + "\n".join(map(point, ok)) + "</blockquote>"] if ok else ())
         for i in range(12):   # the internet may be away for a moment
             try: return send(text, quiet=good)
             except OSError as e: print("Could not send, trying again in 5 minutes:", type(e).__name__, flush=True); time.sleep(300)
@@ -422,7 +902,8 @@ def main():
     if a and a[0] == "morning":
         text = summary(board(), dt.datetime.now(), weather()) or "Nothing to say today"
         return send(text, quiet=True) if a[1:] == ["send"] else print(html.unescape(re.sub(r"<[^>]+>", "", text)))
-    if len(a) == 2 and a[0] == "send": return send(card({"Server restarted": "\U0001F7E2", "Restart postponed": "\u23F3"}.get(a[1], "\U0001F534" if "look" in a[1] or "failed" in a[1] else "\U0001F5A5"), a[1], [esc(l) for l in sys.stdin.read().strip().split("\n") if l]), quiet=night())
+    if len(a) == 2 and a[0] == "send": return send(card({"Server restarted": "\U0001F7E2", "Restart postponed": "\u23F3"}.get(a[1], "\U0001F534" if "look" in a[1] or "failed" in a[1] else "\U0001F5A5"), a[1], [esc(s) for l in sys.stdin.read().strip().split("\n") for s in sentences(l)]), quiet=night())
+    if len(a) > 1 and a[0] == "name": return print(rename("" if a[1] == "off" else a[1], a[2:]))
     if a == ["test"]: send(card("\U0001F535", "Test", ["Messages from the home server arrive here."])); return print("Sent")
     if a and a[0] == "telegram":
         if os.geteuid(): sys.exit("Run it with sudo")

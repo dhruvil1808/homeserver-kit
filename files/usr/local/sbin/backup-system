@@ -3,26 +3,30 @@
 Only changed parts are stored, compressed. Keeps 7 daily, 4 weekly, 6 monthly.
 Never passes 5 GB: Borg refuses to write beyond its quota, and the oldest backups are removed to make room.
 home-watch reads backup.json and tells the Telegram group from 4.5 GB, on failure, or after 26 hours without a backup.
-Movies and photos are NOT included. Run by hand: sudo backup-system    Restoring: HOW-TO-RESTORE.txt in that folder"""
+Movies and photos are NOT included; the websites are, up to 1 GB together. Run by hand: sudo backup-system    Restoring: HOW-TO-RESTORE.txt in that folder"""
 import fcntl, glob, json, os, shutil, sqlite3, subprocess, sys, time
 DATA = "/srv/data"; ROOT = DATA + "/.system-backup"; REPO = ROOT + "/repo"; WORK = "/var/lib/backup-system"
 OUT = "/opt/apps/goto/site/backup.json"
 LIMIT, QUOTA, NEAR = 5.0e9, "4.8G", 4.5e9   # the quota leaves room for Borg's own index files and tidying up
-SOURCES = ["/", "/boot/efi"]; APPS = "/opt/apps"; OURS = "/var/lib/home-*"   # OURS: the histories of our own services
+SOURCES = ["/", "/boot/efi"]; SITES = DATA + "/websites"; SITES_MOST = 1e9; APPS = "/opt/apps"; OURS = "/var/lib/home-*"   # OURS: the histories of our own services
 SKIP = ["/tmp", "/var/tmp", "/var/cache", "/var/lib/containerd", "/var/lib/docker", "/var/lib/apt/lists", "/var/backups/app-updates",
-        "/var/lib/homescreen/.cache", "/lost+found"]
+        "/var/lib/homescreen/.cache", "/var/lib/home-codex", "/lost+found"]
 def env(): return {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "BORG_BASE_DIR": WORK + "/borg", "BORG_UNKNOWN_UNENCRYPTED_REPO_ACCESS_IS_OK": "yes", "BORG_RELOCATED_REPO_ACCESS_IS_OK": "yes"}
 def borg(*a, ok=(0,)):
     r = subprocess.run(["borg", *a], capture_output=True, text=True, env=env())
     if r.returncode not in ok: raise RuntimeError(r.stderr.strip()[-600:] or f"borg {a[0]} failed")
     return r.stdout
 def size(): return sum(os.lstat(os.path.join(b, f)).st_blocks * 512 for b, _, fs in os.walk(ROOT) for f in fs)
+def sites():
+    """(websites to back up, are they too big?)"""
+    if not os.path.isdir(SITES): return [], False
+    big = sum(os.lstat(os.path.join(b, f)).st_size for b, _, fs in os.walk(SITES) for f in fs) > SITES_MOST; return [] if big else [SITES], big
 def archives(): return borg("list", "--short", REPO).split()
 def clean_databases():
     """Live databases can be caught mid-write, so SQLite makes a clean copy, which is stored in place of the live file."""
     top = ROOT + "/databases";  # on the media drive, so the walk over the system drive never meets it
     shutil.rmtree(top, ignore_errors=True); found = []
-    for base, inner, files in (x for d in [APPS, *sorted(filter(os.path.isdir, glob.glob(OURS)))] for x in os.walk(d)):
+    for base, inner, files in (x for d in [APPS, *sorted(d for d in glob.glob(OURS) if os.path.isdir(d) and d not in SKIP)] for x in os.walk(d)):
         inner[:] = [i for i in inner if os.path.join(base, i) not in SKIP]
         for f in files:
             src = os.path.join(base, f)
@@ -45,7 +49,7 @@ def backup():
     cmd = ["create", "--one-file-system", "--compression", "zstd,6", "--checkpoint-interval", "86400", "--exclude-caches"]
     for s in skip: cmd += ["--exclude", ("pf:" if s in dbs or s.endswith(("-wal", "-shm", "-journal")) else "pp:") + s]
     name = REPO + "::" + time.strftime("%Y-%m-%d_%H%M%S")
-    cmd += [name] + SOURCES + [f"{top}/.{d}" for d in dbs]; dropped = 0
+    cmd += [name] + SOURCES + sites()[0] + [f"{top}/.{d}" for d in dbs]; dropped = 0
     while True:
         try: borg(*cmd, ok=(0, 1, *range(100, 128))); break  # 1 and 100+ = warnings, such as a file changing while read
         except RuntimeError as e:
@@ -78,6 +82,6 @@ def main():
     s = size(); near = s >= NEAR; msg = f"Backups use {s/1e9:.1f} GB of the {LIMIT/1e9:.0f} GB limit"
     if dropped: msg += f"; removed the {dropped} oldest to make room"
     have = [stamp(a) for a in archives()]
-    status(time.time() - t, had=have, kept=len(have), first=have[0], ok=True, time=int(time.time()), gb=round(s / 1e9, 1), limit=round(LIMIT / 1e9), near=near, dropped=dropped)
+    status(time.time() - t, had=have, kept=len(have), first=have[0], ok=True, time=int(time.time()), gb=round(s / 1e9, 1), limit=round(LIMIT / 1e9), near=near, dropped=dropped, sites_big=sites()[1])
     print(f"{msg}. {len(have)} kept, took {time.time() - t:.0f} s")
 if __name__ == "__main__": main()

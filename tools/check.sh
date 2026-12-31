@@ -11,6 +11,7 @@ if on CAMERA; then t "camera refuses without the password" "$(page /cam/stream.h
 t "/passwords" "$(page /passwords)" 200
 if on PRINTER; then t "/print" "$(page /print)" 200; fi
 if on GAMES; then t "/games" "$(page /games)" 200; fi
+if on SITES; then t "websites on port 9000" "$(curl -s -m 10 -o /dev/null -w '%{http_code}' --resolve "$host:9000:$ip" "https://$host:9000/")" 200; t "the websites app can not reach the home pages" "$(docker exec sites wget -q -T 4 -O /dev/null "http://$ip/home" >/dev/null 2>&1 && echo reached || echo refused)" refused; t "a website can not ask the home pages anything" "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -H "Origin: https://$host:9000" --resolve "$host:443:$ip" "https://$host/api/extras/board")" 403; fi
 if on VPN; then t "/vpn" "$(page /vpn)" 200; fi
 echo "Changes need the password"
 t "restart without the password" "$(curl -s -m 10 -o /dev/null -w '%{http_code}' -X POST -H 'X-Home: 1' -H 'Content-Type: application/json' -d '{}' --resolve "$host:443:$ip" "https://$host/api/system/check-password")" 401
@@ -30,5 +31,6 @@ for c in jellyfin; do t "$c can't pose as the server's screen" "$(docker exec $c
 if on DATA_DRIVE; then t "data drive" "$(findmnt -n -o OPTIONS /srv/data | grep -o '^rw')" rw; t "backup" "$(python3 -Ic 'import json;print(json.load(open("/opt/apps/goto/site/backup.json"))["ok"])' 2>/dev/null)" True; fi
 t "Monitors page is up to date" "$(python3 -Ic 'import json,time;print(time.time()-json.load(open("/opt/apps/goto/site/uptime.json"))["seen"]<300)' 2>/dev/null)" True
 if on TELEGRAM; then for s in home-notify home-watch; do t "$s" "$(systemctl is-active $s)" active; done; fi
+if on ASSISTANT && on TELEGRAM; then t "assistant" "$(systemctl is-active home-ask)" active; t "assistant without a command line" "$(python3 -Ic 'import tomllib;print(tomllib.load(open("/etc/home-codex/config.toml","rb"))["features"]["shell_tool"])')" False; fi
 t "failed services" "$(systemctl --failed --type=service,mount,timer --no-legend --plain | awk '{print $1}' | tr '\n' ' ')" ""
 [ $bad = 0 ] && echo "Everything works" || { echo "Some checks failed. docs/troubleshooting.md has the usual causes"; exit 1; }

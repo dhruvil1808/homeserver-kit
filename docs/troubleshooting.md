@@ -20,6 +20,9 @@ Look at `http://goto/uptime` first. On the server, start with `sudo ./install.sh
 | **Port 53 is in use** | Another DNS program runs: `sudo ss -lunp 'sport = :53'` |
 | **No Telegram messages** | `systemctl status home-notify home-watch`, then `sudo home-notify test` |
 | **A nightly "no internet" alert** | Your router refreshes its connection. Put the times in `REFRESH` in `files/usr/local/sbin/home-notify` and run `telegram` again |
+| **The assistant doesn't answer** | `systemctl status home-ask home-codex`, then `journalctl -u home-codex -u home-ask`. If the sign-in ended: `sudo rm /var/lib/home-codex/auth.json`, then `sudo ./install.sh run assistant` in a terminal |
+| **The assistant says the day's questions are used up** | 50 a day; it starts again at midnight. The number is `DAY` in `files/usr/local/sbin/home-ask` |
+| **A website of yours doesn't open** | The folder in `websites` needs an `index.html`: `sudo docker logs sites`. Away from home, Tailscale's rules must allow port 9000 |
 | **Print page: the printer doesn't answer** | Check `PRINTER_MAC`, that the printer is on and that AirPrint (IPP) is on in the printer's settings: `cat /etc/home-print.json`, `journalctl -u home-print` |
 | **A game doesn't appear** | It must be a `.gb`, `.gbc`, `.gba`, `.nds` or `.zip` file in the `games` folder. New ones appear within a minute |
 | **Network page doesn't show which devices are where** | Type the Deco or router password at `http://goto/passwords`. Then `journalctl -u home-decos -u home-router` |
@@ -37,6 +40,8 @@ Look at `http://goto/uptime` first. On the server, start with `sudo ./install.sh
 | Home page on the screen | `sudo systemctl disable --now home-lid home-display` |
 | Cable with Wi-Fi backup | `sudo systemctl disable --now home-net`, and `sudo mv /etc/dhcpcd.conf.before-kit /etc/dhcpcd.conf`, then restart |
 | Telegram messages | `sudo systemctl disable --now home-notify home-watch home-health.timer restart-if-needed.timer` |
+| Assistant | `sudo home-ask off`. For good: `ASSISTANT=no` in `./setup.sh`, then run `hub` and `upkeep` |
+| Your websites | `cd /opt/apps/sites && sudo docker compose down`. The files stay |
 | Speed tests | `sudo systemctl disable --now home-speed` |
 | Print page | `sudo systemctl disable --now home-print` |
 | Games page | `sudo systemctl disable --now home-games`. Saves stay in `/var/lib/home-games` |

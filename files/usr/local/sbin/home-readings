@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -I
 # Writes the readings shown on http://goto/home. Contains totals only, never site names or devices.
-import datetime, glob, json, os, shutil, sqlite3, subprocess, time
+import datetime, glob, hashlib, ipaddress, json, os, re, shutil, sqlite3, subprocess, time
 OUT = "/opt/apps/goto/site/readings.json"; STATE = "/var/lib/home-readings.json"
 LOG = "/opt/AdGuardHome/data/querylog.json"
 now = datetime.datetime.now().astimezone(); today = now.date().isoformat()
@@ -35,8 +35,8 @@ try:
     if got: r["monitors"] = [[x["name"], x["up"], None if x["now"] is None else round(x["now"])] for x in got]; r["checks"] = len(got); r["checks_up"] = sum(x["up"] for x in got)
 except Exception: pass
 try:
-    t = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, timeout=10).stdout)
-    r["devices"] = sum(1 for x in (t.get("Peer") or {}).values() if x["Online"] and x.get("HostName") not in ("vpn", "proton") and "tag:vpn" not in (x.get("Tags") or []))
+    t = {}; t = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, timeout=10).stdout)
+    r["devices"] = sum(1 for x in (t.get("Peer") or {}).values() if x["Online"] and "tag:vpn" not in (x.get("Tags") or []))
 except Exception: pass
 try: r["vpn"] = open("/opt/apps/proton/active-country").read().strip()
 except OSError: pass
@@ -48,6 +48,55 @@ su = shutil.disk_usage("/"); r["free_gb"] = round(su.free / 1e9); r["sys_used"] 
 try:
     du = shutil.disk_usage("/srv/data"); r["data_used"] = round(du.used / 1e9); r["data_total"] = round(du.total / 1e9)
 except OSError: pass
+# How many devices use the server right now: totals only, no name or address leaves this program.
+# From the kernel's list of connections: open ones with traffic in the last 5 minutes. "through" is a device's own name in Tailscale or its hardware address, so that its IPv4 and IPv6 count once.
+def using(lines, own, near, peers, full):
+    """own: the server's addresses; near: address -> hardware address at home; peers: address -> Tailscale device; full: seconds a connection is kept after its last traffic"""
+    pages, share, net = set(), set(), set()
+    for l in lines:
+        m = re.match(r"ipv[46]\s+\d+\s+tcp\s+6\s+(\d+)\s+ESTABLISHED\s+src=(\S+) dst=(\S+) sport=\d+ dport=(\d+)", l)
+        if not m or int(m[1]) < full - 300: continue
+        a, b = (ipaddress.ip_address(x).compressed for x in (m[2], m[3])); who = peers.get(a) or near.get(a)
+        if a in own or not who: continue   # the server itself, its own screen, and its apps among each other
+        if b in own: (share if m[4] == "445" else pages if m[4] in ("80", "443", "8096", "9000") else set()).add(who)
+        elif a in peers and ipaddress.ip_address(b).is_global: net.add(who)   # its internet goes through here (exit node)
+    away = set(peers.values()); return {"pages": len(pages), "share": len(share), "exit": len(net), "tailscale": len((pages | share) & away)}
+try:
+    ip = lambda *a: json.loads(subprocess.run(["ip", "-j", *a], capture_output=True, timeout=5, check=True).stdout); short = lambda x: ipaddress.ip_address(x).compressed
+    links = ip("addr"); cards = {x["ifname"] for x in links if not re.match(r"lo$|br-|docker|veth|tailscale", x["ifname"])}
+    r["using"] = using(open("/proc/net/nf_conntrack"), {short(a["local"]) for x in links for a in x.get("addr_info", [])}, {short(x["dst"]): x["lladdr"] for x in ip("neigh") if x.get("lladdr") and x.get("dev") in cards},
+        {short(a): p["ID"] for p in (t.get("Peer") or {}).values() for a in p.get("TailscaleIPs") or []}, int(open("/proc/sys/net/netfilter/nf_conntrack_tcp_timeout_established").read()))
+except Exception: pass
+# How many people are watching something in Jellyfin: only the number is kept, no names or titles.
+# Its log says who started and stopped. A stop can go missing (phone asleep, connection lost), so there are never more than the videos that were really open in the last 5 minutes.
+def watching(log, videos):
+    on = []
+    for m in log:
+        x = re.search(r"User (.+) (started|stopped) playback of (.*) \(", m, re.S)
+        if not x: continue
+        k = (x[1], x[3])
+        if x[2] == "started":
+            if k not in on: on.append(k)
+        elif k in on: on.remove(k)
+        else:   # stopped under another title: the newest one of that person
+            for p in reversed(on):
+                if p[0] == x[1]: on.remove(p); break
+    return min(len(on), len(videos))
+try:
+    WATCH = "/var/lib/home-watching.json"; t = r["time"]
+    pid = subprocess.run(["docker", "inspect", "-f", "{{.State.Pid}}", "jellyfin"], capture_output=True, text=True, timeout=10).stdout.strip()
+    if pid not in ("", "0"):
+        try: seen = {k: x for k, x in json.load(open(WATCH)).items() if 0 <= t - x < 300}
+        except Exception: seen = {}
+        for p in open("/sys/fs/cgroup" + open(f"/proc/{pid}/cgroup").read().strip().split("::", 1)[1] + "/cgroup.procs").read().split():
+            for fd in glob.glob(f"/proc/{p}/fd/*"):
+                try: f = os.readlink(fd)
+                except OSError: continue
+                if f.startswith("/media/") and f.lower().endswith((".mkv", ".mp4", ".m4v", ".mov", ".avi", ".webm", ".ts", ".m2ts", ".3gp", ".mpg", ".mpeg", ".wmv")): seen[hashlib.sha256(f.encode()).hexdigest()[:16]] = t
+        with open(os.open(WATCH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(seen, f)
+        log = subprocess.run(["journalctl", "CONTAINER_NAME=jellyfin", "--since", "-12h", "-g", "(started|stopped) playback of", "-o", "json", "--output-fields=MESSAGE", "--no-pager"], capture_output=True, text=True, timeout=15).stdout if seen else ""
+        r["watching"] = watching([m for m in (json.loads(x).get("MESSAGE") for x in log.splitlines()) if isinstance(m, str)], seen)
+except Exception: pass
 try: r["uptime"] = int(float(open("/proc/uptime").read().split()[0]))
 except OSError: pass
 try: r["load"] = round(os.getloadavg()[0], 2)
@@ -82,6 +131,15 @@ try:
         for l in subprocess.run(["lsblk", "-lsno", "NAME,TYPE", src], capture_output=True, text=True, timeout=5).stdout.splitlines() if src else []:
             n, kind = l.split()
             if kind == "disk" and n in drives: r[name] = drives[n]
+except Exception: pass
+# How much of the assistant's ChatGPT plan is used, from home-ask: percentages, dates and the plan's name
+try:
+    if os.path.isdir("/var/lib/home-ask"):
+        def rd(n):
+            try: return json.load(open("/var/lib/home-ask/" + n))
+            except (OSError, ValueError): return {}
+        u, c = rd("usage.json"), rd("count.json")
+        r["assistant"] = {"off": os.path.exists("/var/lib/home-ask/off"), "plan": u.get("plan"), "limits": u.get("limits") or [], "credits": u.get("credits") or "", "saved": u.get("saved") or 0, "out": bool(u.get("out")), "read": u.get("time"), "today": c.get("n", 0) if c.get("day") == today else 0, "most": c.get("most", 50)}
 except Exception: pass
 tmp = OUT + ".tmp"
 with open(tmp, "w") as f: json.dump(r, f)

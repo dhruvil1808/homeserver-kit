@@ -52,6 +52,8 @@ ASK = [
  ("GAMES", "A page for playing your own Game Boy, GBA and DS games? Downloads the free emulator EmulatorJS, 5 MB (yes/no)", lambda: "no", yes, None),
  ("SPEED", "Test the internet speed every 6 hours, about 95 GB a month at 300 Mbps? It uses Ookla's Speedtest program, free for personal use: yes means you accept its terms at speedtest.net/about/eula and /privacy (yes/no)", lambda: "no", yes, None),
  ("TELEGRAM", "Send reminders and alerts to a Telegram group? Needs a free bot of your own (yes/no)", lambda: "no", yes, None),
+ ("ASSISTANT", "Let an AI answer questions in that group? It uses OpenAI's Codex with your own ChatGPT account; questions and what it looks up go to OpenAI (yes/no)", lambda: "no", yes, "TELEGRAM"),
+ ("SITES", "Host simple websites of your own, for your home network and Tailscale, on port 9000? (yes/no)", lambda: "no", yes, None),
  ("VPN", "Offer a second exit node through a WireGuard VPN such as Proton? (yes/no)", lambda: "no", yes, None),
  ("DISPLAY_ON", "Show the home page on this computer's own screen? (yes/no)", lambda: "yes" if glob.glob("/sys/class/drm/card*-eDP-*") else "no", yes, None),
  ("FAILOVER", "Use the cable first and Wi-Fi as backup? Needs both set up (yes/no)", lambda: "no", yes, None),
@@ -139,7 +141,7 @@ def value(k):
     if k == "SOUND_CARD":
         ids = re.findall(r"(?m)^\s*\d+ \[(\w+)", read("/proc/asound/cards")); return next((i for i in ids if "HDMI" not in i.upper()), ids[0] if ids else "none")
     if k == "NET_PAGE": return "/speedtest" if s["SPEED"] == "yes" else "/uptime"
-    if k == "OFF_TILES": return json.dumps([t for t, f in (("cameras", "CAMERA"), ("vpn", "VPN"), ("storage", "DATA_DRIVE"), ("screen", "DISPLAY_ON"), ("speed", "SPEED"), ("games", "GAMES"), ("print", "PRINTER")) if s[f] != "yes"])
+    if k == "OFF_TILES": return json.dumps([t for t, f in (("cameras", "CAMERA"), ("vpn", "VPN"), ("storage", "DATA_DRIVE"), ("screen", "DISPLAY_ON"), ("speed", "SPEED"), ("games", "GAMES"), ("print", "PRINTER"), ("assistant", "ASSISTANT")) if s[f] != "yes"])
     return s[k]
 def fill(t, where):
     keep, res = [True], []

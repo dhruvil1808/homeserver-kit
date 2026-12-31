@@ -17,6 +17,7 @@ perform(){
   rm -f /opt/apps/goto/site/{anek.ttf,console.css,kuma.html,logs.html} /opt/apps/goto/site/net3d-*.webp   # from earlier versions of the kit
   on PRINTER || systemctl disable -q --now home-print 2>/dev/null; on GAMES || systemctl disable -q --now home-games 2>/dev/null
   on DECOS || systemctl disable -q --now home-decos 2>/dev/null; on ROUTER_READ || systemctl disable -q --now home-router 2>/dev/null
+  on ASSISTANT || systemctl disable -q --now home-ask home-codex 2>/dev/null; if ! on SITES && up sites; then compose sites down; say "stopped the websites; their folder stays"; fi
   on SPEED || { systemctl disable -q --now home-speed 2>/dev/null; rm -f /opt/apps/goto/site/speed.json; }
   put etc/homesafe.nft; put etc/systemd/system/homesafe.service; put usr/local/sbin/homefw-ipv6 755; nft -c -f /etc/homesafe.nft || stop "The rules for safe mode are not valid"
   CHANGED=; put etc/systemd/journald.conf.d/keep.conf; [ -z "$CHANGED" ] || systemctl restart systemd-journald

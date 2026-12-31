@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
-"""Checks the internet, main router and the Decos every 10 seconds (or as chosen in the hub's settings) for the network strip on goto/home.
+"""Writes the state of the internet, main router and the Decos every 10 seconds (or as chosen in the hub's settings) for the network strip on goto/home.
+Whether they answer comes from home-diag, which asks every 2 seconds, so the Network page and Monitors say the same. Only what home-diag doesn't know is asked here.
 Devices are listed in /etc/home-map.json and found by hardware address, so it doesn't matter if their IP changes.
 Writes network.json (states, recent drops and, from home-decos and home-router, the names of the devices on each Deco and the router; no addresses).
 Also watches the printer, and finds the CCTV camera the same way and writes its current address to camera-ip, which go2rtc reads each time it
@@ -71,6 +72,25 @@ def note_camera(ip):
     if ip and ip != old:
         with open(CAMOUT + ".new", "w") as f: f.write(ip + "\n")
         os.chmod(CAMOUT + ".new", 0o644); os.replace(CAMOUT + ".new", CAMOUT); print("Camera address is now", ip, flush=True)
+DIAG = E("MAP_DIAG", "/run/home-diag/now.json")
+def told():
+    """{thing: {up, since, ended}} from home-diag, unless that is more than 15 seconds ago"""
+    try: d = json.load(open(DIAG)); return {k: x for k, x in d["things"].items() if x} if -5 <= time.time() - d["time"] < 15 else {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError): return {}
+def follow(db, k, x, now, cut):
+    """Takes over what home-diag says about one thing. cut: when the server last had no connection of its own; what was away then isn't that thing's fault"""
+    st = db["state"]; was = json.dumps([st.get(k), len(db["events"])]); ev = db["events"]
+    for a, b in x["ended"]:
+        if b <= cut + 20: continue
+        a = max(a, cut)
+        if not any(e["id"] == k and e["from"] <= b and e["to"] >= a for e in ev): ev.append({"id": k, "from": a, "to": b})
+        if k in st and not st[k]["up"] and st[k]["since"] <= b: st[k] = {"up": True, "since": b}
+        elif k in st and st[k]["up"] and st[k]["since"] < b: st[k]["since"] = b
+    if x["up"]:
+        if k not in st: st[k] = {"up": True, "since": now}
+        elif not st[k]["up"]: ev.append({"id": k, "from": st[k]["since"], "to": now}); st[k] = {"up": True, "since": now}   # it ended too long ago to be in the list, or was only seen here
+    elif now > cut + 20 and (k not in st or st[k]["up"]): st[k] = {"up": False, "since": max(x["since"], cut)}
+    ev.sort(key=lambda e: -e["to"]); return was != json.dumps([st.get(k), len(ev)])
 TIMES = E("MAP_TIMES", "/var/lib/home-system/times.json")
 def every():
     try: n = json.load(open(TIMES))["devices"]; return n if type(n) is int and 10 <= n <= 300 else 10
@@ -86,10 +106,9 @@ def rd(p):
     try: return " ".join("".join(c if c.isprintable() else " " for c in open(p, errors="replace").read(200)).split())
     except OSError: return ""
 def disk(b):
-    """(name, size) of a USB drive or stick. One of our backup sticks is known by the label of its locked part"""
+    """(name, size) of a USB drive or stick."""
     n = int(rd(b + "/size") or 0) * 512 / 1e9; gb = next((x for x in (4, 8, 16, 32, 64, 128, 256, 512) if .85 * x <= n <= 1.03 * x), round(n)); size = f"{gb} GB" if gb < 1000 else f"{n / 1000:.1f} TB".replace(".0 ", " ")
-    labels = [l for d in [b] + glob.glob(b + "/" + os.path.basename(b) + "*") for l in re.findall(r"(?m)^E:ID_FS_LABEL=(.*)$", raw(f"{UDEV}/b{rd(d + '/dev')}"))]
-    return "Backup stick" if "home-backup" in labels else "USB stick" if n < 300 and rd(b + "/removable") == "1" else "USB drive", size if n else "Empty"
+    return "USB stick" if n < 300 and rd(b + "/removable") == "1" else "USB drive", size if n else "Empty"
 def raw(p):
     try: return open(p, errors="replace").read(20000)
     except OSError: return ""
@@ -124,22 +143,26 @@ def load():
     try: return json.load(open(LOG))
     except (OSError, ValueError): return {"state": {}, "events": []}
 def main():
-    db = load(); st = db["state"]; miss = {}; where = {}; swept = -1e9; pool = cf.ThreadPoolExecutor(32); threading.Thread(target=listen, daemon=True).start()
+    db = load(); st = db["state"]; miss = {}; where = {}; cut = 0; swept = -1e9; pool = cf.ThreadPoolExecutor(32); threading.Thread(target=listen, daemon=True).start()
     while True:
         t0 = time.monotonic(); lk = link(); seen = neighbours()
         for d in FIND: where[d["id"]] = seen.get(d["mac"], where.get(d["id"]))
-        safe = os.path.isdir(SAFE); jobs = {"router": pool.submit(ping, GW)}
-        if not safe: jobs["internet"] = pool.submit(lambda: ping("1.1.1.1") or ping("9.9.9.9"))   # in safe mode no internet is not a fault
-        for d in FIND: jobs[d["id"]] = pool.submit(answers, d, where[d["id"]]) if d.get("quiet") else pool.submit(ping, where[d["id"]])
+        safe = os.path.isdir(SAFE); say = told(); jobs = {} if "router" in say else {"router": pool.submit(ping, GW)}
+        if safe: say.pop("internet", None)
+        elif "internet" not in say: jobs["internet"] = pool.submit(lambda: ping("1.1.1.1") or ping("9.9.9.9"))   # in safe mode no internet is not a fault
+        for d in FIND:
+            if d["id"] not in say: jobs[d["id"]] = pool.submit(answers, d, where[d["id"]]) if d.get("quiet") else pool.submit(ping, where[d["id"]])
         ok = {k: j.result() for k, j in jobs.items()}; lk = lk and link()
-        if not lk: ok = {}   # with no connection of its own the server cannot judge the others
+        if not lk: ok = {}; say = {}; cut = int(time.time())   # with no connection of its own the server cannot judge the others
+        yes = {**{k: x["up"] for k, x in say.items()}, **ok}
         ok["server"] = bool(lk)
         for d in DRIVES: ok[d["id"]] = drive(d)
-        if CAM and ok.get(CAM["id"]): note_camera(where[CAM["id"]])
-        gone = [d for d in FIND if not ok.get(d["id"])]
+        if CAM and yes.get(CAM["id"]): note_camera(where[CAM["id"]])
+        gone = [d for d in FIND if not yes.get(d["id"])]
         if lk and gone and time.monotonic() - swept > (600 if gone == [PRT] else 60):   # look for a device whose address changed; a printer is often just switched off
             list(pool.map(lambda i: ping(NET + str(i), 1), range(1, 255))); swept = time.monotonic()
         now = int(time.time()); changed = False
+        for k, x in say.items(): changed |= follow(db, k, x, now, cut); miss[k] = 0
         for k, up in ok.items():
             miss[k] = 0 if up else miss.get(k, 0) + 1
             if not up and miss[k] < 2: continue   # one lost check is not a drop
@@ -148,7 +171,7 @@ def main():
                 if up: db["events"].insert(0, {"id": k, "from": st[k]["since"], "to": now})
                 st[k] = {"up": up, "since": now}; changed = True
         if changed:
-            db["events"] = [e for e in db["events"] if now - e["to"] < 7 * 86400][:60]
+            db["events"] = [e for e in db["events"] if now - e["to"] < 7 * 86400][:200]
             with open(LOG + ".new", "w") as f: json.dump(db, f)
             os.replace(LOG + ".new", LOG)
         on, prt = on_decos()
@@ -156,4 +179,4 @@ def main():
         with open(OUT + ".new", "w") as f: json.dump(d, f)
         os.chmod(OUT + ".new", 0o644); os.replace(OUT + ".new", OUT)
         rest(t0, miss)
-main()
+if __name__ == "__main__": main()

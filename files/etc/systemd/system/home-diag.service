@@ -1,9 +1,11 @@
 [Unit]
-Description=Minute-by-minute health log for tracing faults
+Description=Health log for tracing faults: every minute, with a fine log in between
 After=network.target docker.service
 [Service]
 ExecStart=/usr/local/sbin/home-diag run
 LogsDirectory=home-diag
+RuntimeDirectory=home-diag
+RuntimeDirectoryMode=0755
 LogsDirectoryMode=0750
 Restart=always
 RestartSec=10
@@ -12,6 +14,6 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-MemoryMax=150M
+MemoryMax=250M
 [Install]
 WantedBy=multi-user.target
